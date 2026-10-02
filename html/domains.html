@@ -3,20 +3,30 @@
 
 <head>
   <meta charset="UTF-8">
-  <title>VLINX — Домены</title>
+  <title>VLINX - Домены и настройки</title>
   <link rel="stylesheet" href="../css/styles.css">
 </head>
 
 <body>
-  <h1 class="align-center">Домены VPN</h1>
+  <h1 class="align-center">Домены и настройки</h1>
 
   <nav class="page-nav">
     <a href="popup.html" class="nav-item">Главная</a>
-    <a href="options.html" class="nav-item">Настройки</a>
-    <a href="domains.html" class="nav-item active">Домены</a>
+    <a href="options.html" class="nav-item">Ключи и подписки</a>
+    <a href="domains.html" class="nav-item active">Домены и настройки</a>
   </nav>
 
-  <table class="flex margin0-0-16">
+  <div class="margin0-0-16 flex global_proxy">
+    <span>Распространять прокси на весь браузер</span>
+    <input type="checkbox" id="globalProxy">
+  </div>
+
+  <div class="margin0-0-16 flex global_proxy">
+    <span>Включить обфускацию (мультиплексирование + фрагментирование)</span>
+    <input type="checkbox" id="obfuscation">
+  </div>
+
+  <table class="flex margin0-0-16 fixed-table">
     <thead>
       <tr class="flex">
         <th>Паттерн</th>

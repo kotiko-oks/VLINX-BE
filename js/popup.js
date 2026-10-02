@@ -165,7 +165,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   connectButton.addEventListener('click', async () => {
     const key = resolveSelectedKey();
-    if (!key) { updateStatus('Выберите сервер или добавьте ключи в настройках'); return; }
+    if (!key) { updateStatus('Выберите сервер или добавьте ключи в разделе "Ключи и подписки"'); return; }
     const newActive = resolveSelectedActive();
     await chrome.storage.local.set({ active: newActive, vlessKey: key });
     active = newActive;

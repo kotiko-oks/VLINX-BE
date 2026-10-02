@@ -3,28 +3,18 @@
 
 <head>
   <meta charset="UTF-8">
-  <title>VLINX Options</title>
+  <title>VLINX - Ключи и подписки</title>
   <link rel="stylesheet" href="../css/styles.css">
 </head>
 
 <body>
-  <h1 class="align-center">VLINX Options</h1>
+  <h1 class="align-center">Ключи и подписки</h1>
 
   <nav class="page-nav">
     <a href="popup.html" class="nav-item">Главная</a>
-    <a href="options.html" class="nav-item active">Настройки</a>
-    <a href="domains.html" class="nav-item">Домены</a>
+    <a href="options.html" class="nav-item active">Ключи и подписки</a>
+    <a href="domains.html" class="nav-item">Домены и настройки</a>
   </nav>
-
-  <div class="margin0-0-16 flex global_proxy">
-    <span>Распространять прокси на весь браузер</span>
-    <input type="checkbox" id="globalProxy">
-  </div>
-
-  <div class="margin0-0-16 flex global_proxy">
-    <span>Включить обфускацию (мультиплексирование + фрагментирование)</span>
-    <input type="checkbox" id="obfuscation">
-  </div>
 
   <h2>Подписки</h2>
   <table class="flex margin0-0-16">
@@ -40,7 +30,7 @@
   </div>
 
   <h2>Мои ключи</h2>
-  <table class="flex margin0-0-16">
+  <table class="flex margin0-0-16 fixed-table">
     <thead><tr class="flex"><th>Название</th><th>Ключ</th><th></th></tr></thead>
     <tbody id="manualList"></tbody>
   </table>

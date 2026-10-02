@@ -115,9 +115,12 @@ button, a{
   text-align: center;
   background-color: var(--gray);
   color: #ffffff;
-  padding: 8px 16px;
+  padding: 8px;
   border-radius: 6px;
   text-decoration: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-size: 0.875rem;
   font-weight: 600;
 }
@@ -391,4 +394,29 @@ button, a{
 
 tr,thead{
   width: 100%;
+}
+
+.fixed-table{
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.fixed-table tbody{
+  width: 100%;
+  min-width: 0;
+}
+
+.fixed-table .domain-btn{
+  flex: 0 0 35%;
+  max-width: 35%;
+  box-sizing: border-box;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fixed-table .nowrap{
+  flex: 1 1 0;
+  min-width: 0;
+  word-break: break-all;
 }
