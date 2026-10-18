@@ -407,6 +407,7 @@ function shExpMatch(str, pattern) {
 }
 
 chrome.runtime.onStartup.addListener(startupConnect);
+chrome.runtime.onInstalled.addListener(startupConnect);
 
 // Даём startupConnect время отработать перед первой проверкой
 setTimeout(checkXrayStatus, 10 * 1000);
