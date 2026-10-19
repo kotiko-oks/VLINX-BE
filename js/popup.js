@@ -14,6 +14,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   const pingBtn = document.getElementById('pingBtn');
   const copySourceBtn = document.getElementById('copySource');
   const copyServerBtn = document.getElementById('copyServer');
+  const useLocalProxyCheckbox = document.getElementById('useLocalProxy');
+  const sourceSection = document.getElementById('sourceSection');
 
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   const currentTab = tabs[0];
@@ -23,7 +25,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const data = await chrome.storage.local.get([
     'vlessKey', 'domainMap', 'isConnected', 'startupError',
-    'subscriptions', 'manualKeys', 'active'
+    'subscriptions', 'manualKeys', 'active', 'useLocalProxy'
   ]);
   const domainMap = data.domainMap || {};
   let isConnected = data.isConnected || false;
@@ -31,8 +33,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   let subscriptions = data.subscriptions || [];
   let manualKeys = data.manualKeys || [];
   let active = data.active || null;
+  let useLocalProxy = !!data.useLocalProxy;
 
+  useLocalProxyCheckbox.checked = useLocalProxy;
   renderSources(subscriptions, manualKeys, active);
+  applyLocalProxyMode();
 
   if (startupError) {
     chrome.storage.local.set({ startupError: null });
@@ -40,7 +45,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateUI(false);
   } else {
     const realStatus = await checkProxyStatus();
-    if (isConnected && !realStatus) {
+    if (isConnected && !realStatus && useLocalProxy) {
+      updateStatus('Локальный прокси не запущен');
+    } else if (isConnected && !realStatus) {
       updateStatus('Прокси не работает, перезапускается...');
       const key = await getActiveKey();
       if (key) {
@@ -126,7 +133,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (isConnected) autoReconnect(); 
   });
 
+  useLocalProxyCheckbox.addEventListener('change', async () => {
+    useLocalProxy = useLocalProxyCheckbox.checked;
+    await chrome.storage.local.set({ useLocalProxy });
+    applyLocalProxyMode();
+    if (!isConnected) return;
+    if (useLocalProxy) connectWithKey(null);
+    else autoReconnect();
+  });
+
+  function applyLocalProxyMode() {
+    sourceSection.classList.toggle('hidden', useLocalProxy);
+    if (useLocalProxy) serverSelectContainer.classList.add('hidden');
+    else renderServerSelect(sourceSelect.value, subscriptions, manualKeys, active);
+  }
+
   function autoReconnect() {
+    if (useLocalProxy) return;
     const key = resolveSelectedKey();
     if (!key) return;
     const newActive = resolveSelectedActive();
@@ -164,6 +187,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   connectButton.addEventListener('click', async () => {
+    if (useLocalProxy) { connectWithKey(null); return; }
     const key = resolveSelectedKey();
     if (!key) { updateStatus('Выберите сервер или добавьте ключи в разделе "Ключи и подписки"'); return; }
     const newActive = resolveSelectedActive();

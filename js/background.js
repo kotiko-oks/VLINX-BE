@@ -57,9 +57,36 @@ function resolveActiveKey(data) {
   return data.vlessKey || null;
 }
 
+// Режим локального прокси: Xray запускает другой браузер, здесь только узнаём его порт
+function getLocalProxyPort(callback) {
+  chrome.runtime.sendNativeMessage(NATIVE_HOST, { status: true }, (response) => {
+    if (chrome.runtime.lastError) {
+      callback(null, chrome.runtime.lastError.message);
+      return;
+    }
+    if (response && response.running && response.port) {
+      callback(response.port, null);
+    } else {
+      callback(null, 'Локальный прокси не запущен');
+    }
+  });
+}
+
 function startupConnect() {
-  chrome.storage.local.get(['isConnected', 'vlessKey', 'proxyPort', 'subscriptions', 'manualKeys', 'active'], (data) => {
+  chrome.storage.local.get(['isConnected', 'vlessKey', 'proxyPort', 'subscriptions', 'manualKeys', 'active', 'useLocalProxy'], (data) => {
     if (!data.isConnected) return;
+
+    if (data.useLocalProxy) {
+      getLocalProxyPort((port, err) => {
+        if (port) {
+          logPort('startupConnect/local', port);
+          chrome.storage.local.set({ proxyPort: port, startupError: null }, () => applyProxySettings(port));
+        } else {
+          chrome.storage.local.set({ startupError: err });
+        }
+      });
+      return;
+    }
 
     const vlessKey = resolveActiveKey(data);
 
@@ -202,10 +229,18 @@ function checkXrayStatus() {
     const actualPort = response && response.port ? response.port : null;
 
     chrome.storage.local.get(
-      ['isConnected', 'proxyPort', 'vlessKey', 'obfuscation', 'subscriptions', 'manualKeys', 'active'],
+      ['isConnected', 'proxyPort', 'vlessKey', 'obfuscation', 'subscriptions', 'manualKeys', 'active', 'useLocalProxy'],
       (data) => {
         const isConnected = data.isConnected || false;
         const proxyPort = data.proxyPort || 1080;
+
+        if (data.useLocalProxy) {
+          if (isConnected && isRunning && actualPort && actualPort !== proxyPort) {
+            console.warn('[VLINX] Local proxy port changed:', proxyPort, '->', actualPort);
+            chrome.storage.local.set({ proxyPort: actualPort }, () => applyProxySettings(actualPort));
+          }
+          return;
+        }
 
         if (isConnected && !isRunning) {
           const vlessKey = resolveActiveKey(data);
@@ -264,7 +299,7 @@ function fetchSubscription(subUrl) {
 }
 
 async function refreshSubscription() {
-  const data = await chrome.storage.local.get(['subscriptions', 'active', 'isConnected']);
+  const data = await chrome.storage.local.get(['subscriptions', 'active', 'isConnected', 'useLocalProxy']);
   const subscriptions = data.subscriptions || [];
   if (!subscriptions.length) return;
 
@@ -281,7 +316,7 @@ async function refreshSubscription() {
 
   // Если активен сервер из подписки — переподключаем с новым ключом
   const active = data.active;
-  if (data.isConnected && active && active.type === 'sub') {
+  if (data.isConnected && !data.useLocalProxy && active && active.type === 'sub') {
     const sub = updated.find(s => s.id === active.subId);
     if (sub && sub.servers.length) {
       const idx = Math.min(active.serverIdx || 0, sub.servers.length - 1);
@@ -342,7 +377,21 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   }
 
   if (request.action === 'connect') {
-    chrome.storage.local.get('obfuscation', (obfData) => {
+    chrome.storage.local.get(['obfuscation', 'useLocalProxy'], (obfData) => {
+      if (obfData.useLocalProxy) {
+        getLocalProxyPort((proxyPort, err) => {
+          if (!proxyPort) {
+            sendResponse({ status: 'Error: ' + err });
+            return;
+          }
+          logPort('connect/local', proxyPort);
+          chrome.storage.local.set({ isConnected: true, proxyPort }, () => {
+            applyProxySettings(proxyPort);
+            sendResponse({ status: 'Connected' });
+          });
+        });
+        return;
+      }
       const obfuscation = !!obfData.obfuscation;
       chrome.runtime.sendNativeMessage(NATIVE_HOST, { vlessKey: request.vlessKey, obfuscation }, (response) => {
         console.log('Native response:', response);
@@ -367,26 +416,39 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
       });
     });
   } else if (request.action === 'disconnect') {
-    console.log('Sending stop to native');
-    chrome.runtime.sendNativeMessage(NATIVE_HOST, { stop: true }, (response) => {
-      console.log('Native response:', response);
-
-      if (chrome.runtime.lastError) {
-        console.error('Native error:', chrome.runtime.lastError.message);
-        sendResponse({ status: 'Error: Native host not found: ' + chrome.runtime.lastError.message });
+    chrome.storage.local.get('useLocalProxy', (localData) => {
+      if (localData.useLocalProxy) {
+        chrome.proxy.settings.clear({ scope: 'regular' }, () => {
+          chrome.storage.local.set({ isConnected: false });
+          sendResponse({ status: 'Disconnected' });
+        });
         return;
       }
-
-      chrome.proxy.settings.clear({ scope: 'regular' }, () => {
-        console.log('Proxy settings cleared');
-        chrome.storage.local.set({ isConnected: false });
-        sendResponse({ status: 'Disconnected' });
-      });
+      stopNative(sendResponse);
     });
   }
 
   return true;
 });
+
+function stopNative(sendResponse) {
+  console.log('Sending stop to native');
+  chrome.runtime.sendNativeMessage(NATIVE_HOST, { stop: true }, (response) => {
+    console.log('Native response:', response);
+
+    if (chrome.runtime.lastError) {
+      console.error('Native error:', chrome.runtime.lastError.message);
+      sendResponse({ status: 'Error: Native host not found: ' + chrome.runtime.lastError.message });
+      return;
+    }
+
+    chrome.proxy.settings.clear({ scope: 'regular' }, () => {
+      console.log('Proxy settings cleared');
+      chrome.storage.local.set({ isConnected: false });
+      sendResponse({ status: 'Disconnected' });
+    });
+  });
+}
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && (changes.domainMap || changes.globalProxy)) {

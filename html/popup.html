@@ -21,7 +21,12 @@
       <div id="removeDomain" class="btn-recycl transition hidden btn-"></div>
   </div>
 
-  <div class="margin0-0-16">
+  <div class="margin0-0-16 flex global_proxy">
+    <span title="Не запускать и не перезапускать Xray из этого браузера, а пользоваться уже запущенным прокси (например, от другого браузера)">Использовать локальный прокси</span>
+    <input type="checkbox" id="useLocalProxy">
+  </div>
+
+  <div id="sourceSection" class="margin0-0-16">
     <h3>Источник:</h3>
     <div style="display:flex;gap:6px;align-items:center;width:100%;min-width:0">
       <select id="sourceSelect" style="flex:1;min-width:0;padding:8px;border:1px solid #d1d5db;border-radius:6px;font-family:inherit"></select>
