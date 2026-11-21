@@ -5,7 +5,11 @@ import subprocess
 import os
 import struct
 import base64
+import re
+import selectors
+import tempfile
 import urllib.request
+import uuid
 from urllib.parse import urlparse, parse_qs, unquote
 
 import signal
@@ -444,6 +448,69 @@ def build_config_from_json(raw_json):
     socks_port = find_local_socks_port(xray_config)
     return xray_config, socks_port
 
+def check_availability(raw_value, obfuscation):
+    try:
+        raw_value = raw_value.strip()
+        if raw_value.startswith('{'):
+            config, _ = build_config_from_json(raw_value)
+        else:
+            config, _ = build_config_from_vless(raw_value)
+        if obfuscation:
+            config = apply_obfuscation(config)
+        outbounds = config['outbounds']
+        outbound = next(o for o in outbounds if o['protocol'] not in
+                        {'freedom', 'blackhole', 'dns', 'loopback'})
+    except (AttributeError, KeyError, StopIteration, TypeError, ValueError):
+        return {'success': False, 'error': 'Некорректный конфиг'}
+
+    tag = outbound.get('tag')
+    if not tag:
+        tag = 'vlinx-probe-' + uuid.uuid4().hex
+        outbound['tag'] = tag
+    test_config = {key: config[key] for key in ('outbounds', 'dns', 'routing', 'policy')
+                   if key in config}
+    test_config['log'] = {'loglevel': 'info', 'access': 'none'}
+    test_config['observatory'] = {
+        'subjectSelector': [tag],
+        'probeUrl': 'https://www.google.com/generate_204',
+        'probeInterval': '1h',
+        'enableConcurrency': True
+    }
+    result_pattern = re.compile(rb'app/observatory: the outbound ' +
+                                re.escape(tag.encode()) +
+                                rb' is (?:alive:([0-9.eE+-]+)$|dead:)')
+    try:
+        with tempfile.TemporaryFile() as input_file, selectors.DefaultSelector() as selector:
+            input_file.write(json.dumps(test_config).encode())
+            input_file.seek(0)
+            with subprocess.Popen(['/usr/local/bin/xray', 'run', '-c', 'stdin:'],
+                                  stdin=input_file, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT) as process:
+                try:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    deadline = time.monotonic() + 8
+                    pending = b''
+                    while remaining := deadline - time.monotonic():
+                        if remaining <= 0 or not selector.select(remaining):
+                            break
+                        chunk = os.read(process.stdout.fileno(), 8192)
+                        if not chunk:
+                            return {'success': False, 'error': 'Ошибка запуска Xray'}
+                        *lines, pending = (pending + chunk).split(b'\n')
+                        for line in lines:
+                            result = result_pattern.search(line)
+                            if result:
+                                if result[1] is None:
+                                    return {'success': False, 'error': 'Недоступен'}
+                                return {'success': True, 'ms': round(float(result[1]) * 1000)}
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return {'success': False, 'error': 'Ошибка запуска Xray'}
+    return {'success': False, 'error': 'Таймаут проверки'}
+
 def apply_obfuscation(xray_config):
     """
     Добавляет фрагментирование TLS Hello и мультиплексирование.
@@ -501,6 +568,10 @@ def main():
 
     try:
         message = json.loads(input_data)
+        if 'availability' in message:
+            send_message(check_availability(message.get('vlessKey', ''),
+                                            message.get('obfuscation', False)))
+            return
         log('Parsed message: ' + str(message))
 
         if 'status' in message:

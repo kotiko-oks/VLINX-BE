@@ -38,12 +38,14 @@
     <div style="display:flex;align-items:center;margin-bottom:6px">
       <h3 style="margin:0">Сервер:</h3>
       <button id="pingBtn" class="hidden" style="margin-left:auto;padding:4px 10px;font-size:0.8rem;background:#6b7280">Ping</button>
+      <button id="availabilityBtn" style="margin-left:auto;padding:4px 10px;font-size:0.8rem;background:#6b7280" title="Проверить доступность серверов через Xray">Доступность</button>
     </div>
     <div style="display:flex;gap:6px;align-items:center">
-      <select id="serverSelect" style="flex:1"></select>
+      <select id="serverSelect" style="flex:1;min-width:0"></select>
       <div id="copyServer" class="btn-copy btn-" title="Копировать ключ сервера"></div>
     </div>
     <p id="subscriptionInfo" class="sub-info"></p>
+    <div id="checkProgress" class="sub-info" role="status"></div>
   </div>
 
   <div class="flex">

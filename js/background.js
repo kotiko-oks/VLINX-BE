@@ -1,4 +1,156 @@
 const NATIVE_HOST = 'com.example.vless_vpn';
+const MAX_SERVER_CHECKS = 50;
+const serverCheckQueue = [];
+const serverCheckRuns = {};
+let activeServerChecks = 0;
+
+function runNativeServerCheck(request) {
+  return new Promise((resolve) => {
+    const port = chrome.runtime.connectNative(NATIVE_HOST);
+    const timer = setTimeout(() => {
+      port.disconnect();
+      resolve(null);
+    }, 12000);
+    port.onMessage.addListener((result) => {
+      clearTimeout(timer);
+      port.disconnect();
+      resolve(result);
+    });
+    port.onDisconnect.addListener(() => {
+      clearTimeout(timer);
+      const failed = !!chrome.runtime.lastError;
+      resolve(failed ? { success: false, error: 'Ошибка проверки' } : null);
+    });
+    try {
+      port.postMessage(request);
+    } catch (_) {
+      clearTimeout(timer);
+      port.disconnect();
+      resolve({ success: false, error: 'Ошибка проверки' });
+    }
+  });
+}
+
+function drainServerChecks() {
+  while (activeServerChecks < MAX_SERVER_CHECKS && serverCheckQueue.length) {
+    const { request, run, resolve } = serverCheckQueue.shift();
+    if (run.cancelled) {
+      resolve(null);
+      continue;
+    }
+    activeServerChecks++;
+    runNativeServerCheck(request).catch(() => ({ success: false, error: 'Ошибка проверки' })).then((result) => {
+      activeServerChecks--;
+      resolve(result);
+      drainServerChecks();
+    });
+  }
+}
+
+function queueServerCheck(request, run) {
+  return new Promise((resolve) => {
+    serverCheckQueue.push({ request, run, resolve });
+    drainServerChecks();
+  });
+}
+
+function getPingRequest(server) {
+  try {
+    if (server.key.trimStart().startsWith('{')) {
+      const config = JSON.parse(server.key);
+      for (const outbound of config.outbounds || []) {
+        if (['freedom', 'blackhole', 'dns', 'loopback'].includes(outbound.protocol)) continue;
+        const settings = outbound.settings;
+        const endpoint = settings?.vnext?.[0] || settings?.servers?.[0] || settings;
+        if (endpoint?.address) {
+          return { ping: true, host: endpoint.address, port: endpoint.port || 443 };
+        }
+      }
+    } else {
+      const url = new URL(server.key);
+      const host = (server.host || url.hostname).replace(/^\[|\]$/g, '');
+      if (host) return { ping: true, host, port: Number(url.port) || 443 };
+    }
+  } catch (_) {}
+  return server.host ? { ping: true, host: server.host, port: 443 } : null;
+}
+
+function publishServerCheck(kind, progress) {
+  chrome.runtime.sendMessage({ action: 'serverCheckProgress', kind, progress }).catch(() => {});
+}
+
+async function startServerCheck(kind, source) {
+  if (serverCheckRuns[kind]) return { error: 'Проверка уже идёт' };
+  const run = { progress: { source, done: 0, total: 0 }, cancelled: false };
+  serverCheckRuns[kind] = run;
+  try {
+    const [type, id] = source.split(':');
+    const data = await chrome.storage.local.get(['subscriptions', 'manualKeys', 'obfuscation']);
+    const sub = type === 'sub' && (data.subscriptions || []).find((item) => item.id === id);
+    const manual = type === 'manual' && (data.manualKeys || []).find((item) => item.id === id);
+    const servers = sub?.servers || (manual ? [manual] : []);
+    const version = sub?.updatedAt ?? null;
+    if (run.cancelled) return {};
+
+    const checks = [];
+    for (const [index, server] of servers.entries()) {
+      const request = kind === 'ping' ? getPingRequest(server) :
+        { availability: true, vlessKey: server.key, obfuscation: !!data.obfuscation };
+      if (request) checks.push({ index, request });
+    }
+    if (!checks.length) return { error: 'Нет серверов для проверки' };
+
+    run.progress.total = checks.length;
+    publishServerCheck(kind, run.progress);
+    const cacheName = kind === 'ping' ? 'pingCache' : 'availabilityCache';
+    let nextCheck = 0;
+    let pending = [];
+    let writes = Promise.resolve();
+
+    async function saveResults(batch) {
+      const cache = (await chrome.storage.local.get(cacheName))[cacheName] || {};
+      if (run.cancelled) return;
+      const entry = cache[id];
+      const previous = entry?.results ? (entry.version === version ? entry.results : {}) : entry || {};
+      cache[id] = { version, results: { ...previous, ...Object.fromEntries(batch) } };
+      await chrome.storage.local.set({ [cacheName]: cache });
+      run.progress.done += batch.length;
+      publishServerCheck(kind, run.progress);
+    }
+
+    async function worker() {
+      while (nextCheck < checks.length && !run.cancelled) {
+        const { index, request } = checks[nextCheck++];
+        const result = await queueServerCheck(request, run);
+        if (run.cancelled) return;
+        const failed = result?.error === 'Ошибка проверки' || (kind === 'availability' &&
+          result?.error && !['Недоступен', 'Таймаут проверки'].includes(result.error));
+        const value = result?.success && Number.isFinite(result.ms) ? result.ms :
+          (failed ? 'ошибка' : null);
+        pending.push([index, value]);
+        if (pending.length >= MAX_SERVER_CHECKS) {
+          const batch = pending;
+          pending = [];
+          writes = writes.then(() => saveResults(batch));
+          await writes;
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(checks.length, MAX_SERVER_CHECKS) }, worker));
+    if (pending.length && !run.cancelled) await saveResults(pending);
+    return {};
+  } catch (error) {
+    run.cancelled = true;
+    console.error('Server check failed:', error);
+    return { error: 'Ошибка проверки' };
+  } finally {
+    if (serverCheckRuns[kind] === run) {
+      delete serverCheckRuns[kind];
+      publishServerCheck(kind, null);
+    }
+  }
+}
 
 function showErrorOnActiveTab(errorMessage) {
   chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
@@ -342,6 +494,22 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
+  if (request.action === 'startServerCheck' && ['ping', 'availability'].includes(request.kind)) {
+    startServerCheck(request.kind, request.source).then(sendResponse);
+    return true;
+  }
+
+  if (request.action === 'getServerChecks') {
+    sendResponse(Object.fromEntries(Object.entries(serverCheckRuns).map(([kind, run]) => [kind, run.progress])));
+    return;
+  }
+
+  if (request.action === 'clearServerChecks') {
+    for (const run of Object.values(serverCheckRuns)) run.cancelled = true;
+    chrome.storage.local.set({ pingCache: {}, availabilityCache: {} }).then(() => sendResponse());
+    return true;
+  }
+
   console.log('Received message:', JSON.stringify(request));
 
   if (request.action === 'fetchSubscription') {

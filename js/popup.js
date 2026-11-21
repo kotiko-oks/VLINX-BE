@@ -12,6 +12,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   const serverSelectContainer = document.getElementById('serverSelectContainer');
   const subscriptionInfo = document.getElementById('subscriptionInfo');
   const pingBtn = document.getElementById('pingBtn');
+  const availabilityBtn = document.getElementById('availabilityBtn');
+  const checkProgress = document.getElementById('checkProgress');
   const copySourceBtn = document.getElementById('copySource');
   const copyServerBtn = document.getElementById('copyServer');
   const useLocalProxyCheckbox = document.getElementById('useLocalProxy');
@@ -25,7 +27,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const data = await chrome.storage.local.get([
     'vlessKey', 'domainMap', 'isConnected', 'startupError',
-    'subscriptions', 'manualKeys', 'active', 'useLocalProxy'
+    'subscriptions', 'manualKeys', 'active', 'useLocalProxy', 'pingCache', 'availabilityCache'
   ]);
   const domainMap = data.domainMap || {};
   let isConnected = data.isConnected || false;
@@ -34,6 +36,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   let manualKeys = data.manualKeys || [];
   let active = data.active || null;
   let useLocalProxy = !!data.useLocalProxy;
+
+  let pingCache = data.pingCache || {};
+  let availabilityCache = data.availabilityCache || {};
+  let displayedServers = [];
+  let displayedSourceId;
+  let displayedVersion;
+  let checkRuns = {};
 
   useLocalProxyCheckbox.checked = useLocalProxy;
   renderSources(subscriptions, manualKeys, active);
@@ -81,27 +90,57 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateUI(isConnected);
   }
 
-  pingBtn.addEventListener('click', async () => {
-    const target = pingBtn._pingTarget;
-    if (!target) return;
-    pingBtn.disabled = true;
-    pingBtn.textContent = '…';
+  pingBtn.addEventListener('click', () => startCheck('ping', pingBtn));
+  availabilityBtn.addEventListener('click', () => startCheck('availability', availabilityBtn));
 
-    if (target.sub) {
-      await pingAllServers(target.sub, target.id);
-    } else {
-      target.opt.textContent = target.name; // сброс перед пингом
-      const ms = await pingHost(target.host, target.port);
-      target.opt.textContent = target.name + (ms !== null ? `  [${ms} ms]` : '  [timeout]');
-      // Сохраняем для ручного ключа
-      const pingCache = await chrome.storage.local.get('pingCache').then(d => d.pingCache || {});
-      pingCache[target.manualId] = { 0: ms };
-      chrome.storage.local.set({ pingCache });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.pingCache) pingCache = changes.pingCache.newValue || {};
+    if (changes.availabilityCache) availabilityCache = changes.availabilityCache.newValue || {};
+    if (changes.pingCache || changes.availabilityCache) updateServerLabels();
+    if (changes.subscriptions || changes.manualKeys) {
+      const selected = resolveSelectedActive();
+      if (changes.subscriptions) subscriptions = changes.subscriptions.newValue || [];
+      if (changes.manualKeys) manualKeys = changes.manualKeys.newValue || [];
+      renderSources(subscriptions, manualKeys, selected);
+      applyLocalProxyMode();
     }
-
-    pingBtn.disabled = false;
-    pingBtn.textContent = 'Ping';
   });
+
+  chrome.runtime.onMessage.addListener((request) => {
+    if (request.action !== 'serverCheckProgress') return;
+    checkRuns[request.kind] = request.progress;
+    renderCheckProgress();
+  });
+  chrome.runtime.sendMessage({ action: 'getServerChecks' }).then((runs) => {
+    checkRuns = runs || {};
+    renderCheckProgress();
+  }).catch(() => {});
+
+  async function startCheck(kind, button) {
+    const source = sourceSelect.value;
+    button.disabled = true;
+    checkProgress.textContent = 'Проверка…';
+    try {
+      const result = await chrome.runtime.sendMessage({ action: 'startServerCheck', kind, source });
+      renderCheckProgress();
+      if (result?.error && source === sourceSelect.value) checkProgress.textContent = result.error;
+    } catch (_) {
+      renderCheckProgress();
+      if (source === sourceSelect.value) checkProgress.textContent = 'Ошибка проверки';
+    }
+  }
+
+  function renderCheckProgress() {
+    pingBtn.disabled = !!checkRuns.ping;
+    availabilityBtn.disabled = !!checkRuns.availability;
+    checkProgress.textContent = [
+      ['Ping', checkRuns.ping], ['VPN', checkRuns.availability]
+    ].flatMap(([label, run]) => {
+      if (!run || run.source !== sourceSelect.value) return [];
+      return [run.total ? `${label} ${run.done}/${run.total}` : `${label}…`];
+    }).join(' · ');
+  }
 
   sourceSelect.addEventListener('change', () => {
     const val = sourceSelect.value;
@@ -255,11 +294,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   resetButton.addEventListener('click', () => {
     chrome.runtime.sendMessage({ action: 'disconnect' }, () => {
+      chrome.runtime.sendMessage({ action: 'clearServerChecks' }, () => { void chrome.runtime.lastError; });
       chrome.storage.local.set({
         isConnected: false,
         vlessKey: '',
         active: null,
-        pingCache: {},
       }, () => {
         isConnected = false;
         active = null;
@@ -330,117 +369,53 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderServerSelect(sourceSelect.value, subs, manuals, active);
   }
 
-  function pingHost(host, port) {
-    return new Promise(resolve => {
-      chrome.runtime.sendMessage({ action: 'ping', host, port }, (r) => {
-        if (chrome.runtime.lastError || !r || !r.success) resolve(null);
-        else resolve(r.ms);
-      });
-    });
-  }
-
-  async function pingAllServers(sub, id) {
-    const results = {};
-    // Сбрасываем текст всех опций перед новым пингом
-    sub.servers.forEach((s, i) => {
-      const opt = serverSelect.options[i];
-      if (opt) opt.textContent = s.name || s.host || `Server ${i + 1}`;
-    });
-    await Promise.all(sub.servers.map(async (s, i) => {
-      if (!s.host) return;
-      let port = 443;
-      try {
-        port = parseInt(new URL(s.key).port) || 443;
-      } catch(_) {}
-
-      const ms = await pingHost(s.host, port);
-      results[i] = ms;
-      const opt = serverSelect.options[i];
-      if (!opt) return;
-      const baseName = s.name || s.host || `Server ${i + 1}`;
-      opt.textContent = baseName + (ms !== null ? `  [${ms} ms]` : '  [timeout]');
-    }));
-    const pingCache = await chrome.storage.local.get('pingCache').then(d => d.pingCache || {});
-    pingCache[id] = results;
-    chrome.storage.local.set({ pingCache });
-  }
-
-  function applyPingCache(sub, id) {
-    chrome.storage.local.get('pingCache', (data) => {
-      const cache = (data.pingCache || {})[id];
-      if (!cache) return;
-      sub.servers.forEach((s, i) => {
-        const opt = serverSelect.options[i];
-        if (!opt || !(i in cache)) return;
-        const ms = cache[i];
-        const baseName = s.name || s.host || `Server ${i + 1}`;
-        opt.textContent = baseName + (ms !== null ? `  [${ms} ms]` : '  [timeout]');
-      });
+  function updateServerLabels() {
+    const labels = [
+      [pingCache[displayedSourceId], '', 'timeout'],
+      [availabilityCache[displayedSourceId], 'VPN ', 'недоступен']
+    ];
+    displayedServers.forEach((server, index) => {
+      const name = server.name || server.host || `Server ${index + 1}`;
+      const measurements = [];
+      for (const [entry, prefix, failure] of labels) {
+        const results = entry?.results ?
+          (entry.version === displayedVersion ? entry.results : {}) : entry || {};
+        if (!Object.hasOwn(results, index)) continue;
+        const result = results[index];
+        const text = typeof result === 'number' ? `${result} ms` : result ?? failure;
+        measurements.push(`[${prefix}${text}]`);
+      }
+      serverSelect.options[index].textContent = measurements.length ?
+        name + ' - ' + measurements.join('  ') : name;
     });
   }
 
   function renderServerSelect(srcValue, subs, manuals, active) {
-    if (!srcValue) { serverSelectContainer.classList.add('hidden'); return; }
     const [type, id] = srcValue.split(':');
+    const sub = type === 'sub' && subs.find(s => s.id === id);
+    const manual = type === 'manual' && manuals.find(k => k.id === id);
+    displayedSourceId = id;
+    displayedVersion = sub?.updatedAt ?? null;
+    displayedServers = sub?.servers || (manual ? [manual] : []);
+    serverSelectContainer.classList.toggle('hidden', !displayedServers.length);
+    pingBtn.classList.toggle('hidden', !displayedServers.length);
+    serverSelect.innerHTML = '';
+    displayedServers.forEach((server, index) => {
+      const option = document.createElement('option');
+      option.value = index;
+      if (sub && active?.subId === id && active.serverIdx === index) option.selected = true;
+      serverSelect.appendChild(option);
+    });
+    updateServerLabels();
+    renderCheckProgress();
 
-    if (type === 'sub') {
-      const sub = subs.find(s => s.id === id);
-      if (!sub || !sub.servers || !sub.servers.length) {
-        serverSelectContainer.classList.add('hidden');
-        return;
-      }
-      serverSelectContainer.classList.remove('hidden');
-      serverSelect.innerHTML = '';
-      sub.servers.forEach((s, i) => {
-        const opt = document.createElement('option');
-        opt.value = i;
-        opt.textContent = s.name || s.host || `Server ${i + 1}`;
-        if (active && active.type === 'sub' && active.subId === id && active.serverIdx === i) opt.selected = true;
-        serverSelect.appendChild(opt);
-      });
-      applyPingCache(sub, id);
-      pingBtn.classList.remove('hidden');
-      pingBtn._pingTarget = { sub, id };
-      const u = sub.info && sub.info.userinfo ? sub.info.userinfo : {};
-      const used = (u.upload || 0) + (u.download || 0);
-      const parts = [];
-      if (u.total) parts.push(`Трафик: ${formatBytes(used)} / ${formatBytes(u.total)}`);
-      if (u.expire) parts.push(`До: ${formatExpire(u.expire)}`);
-      if (sub.updatedAt) parts.push(`Обновлено: ${new Date(sub.updatedAt).toLocaleString()}`);
-      subscriptionInfo.textContent = parts.join(' • ');
-    } else {
-      serverSelectContainer.classList.add('hidden');
-      subscriptionInfo.textContent = '';
-      pingBtn.classList.add('hidden');
-      pingBtn._pingTarget = null;
-      // Пинг для ручного ключа
-      const mk = manuals.find(k => k.id === id);
-      if (mk && mk.key.startsWith('vless://')) {
-        try {
-          const parsed = new URL(mk.key);
-          const host = parsed.hostname;
-          const port = parseInt(parsed.port) || 443;
-          if (host) {
-            serverSelectContainer.classList.remove('hidden');
-            serverSelect.innerHTML = '';
-            const opt = document.createElement('option');
-            opt.value = 0;
-            opt.textContent = mk.name || host;
-            serverSelect.appendChild(opt);
-            pingBtn.classList.remove('hidden');
-            // Восстанавливаем кэш для ручного ключа
-            chrome.storage.local.get('pingCache', (data) => {
-              const cache = (data.pingCache || {})[id];
-              if (cache && 0 in cache) {
-                const ms = cache[0];
-                opt.textContent = (mk.name || host) + (ms !== null ? `  [${ms} ms]` : '  [timeout]');
-              }
-            });
-            pingBtn._pingTarget = { host, port, opt, name: mk.name || host, manualId: id };
-          }
-        } catch(_) {}
-      }
-    }
+    const u = sub?.info?.userinfo || {};
+    const used = (u.upload || 0) + (u.download || 0);
+    const parts = [];
+    if (u.total) parts.push(`Трафик: ${formatBytes(used)} / ${formatBytes(u.total)}`);
+    if (u.expire) parts.push(`До: ${formatExpire(u.expire)}`);
+    if (sub?.updatedAt) parts.push(`Обновлено: ${new Date(sub.updatedAt).toLocaleString()}`);
+    subscriptionInfo.textContent = parts.join(' • ');
   }
 
   async function checkProxyStatus() {
