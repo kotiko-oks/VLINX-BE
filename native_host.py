@@ -565,12 +565,15 @@ def apply_obfuscation(xray_config):
     return xray_config
 
 
-def download_extension_archive():
+def download_extension_archive(etag=None):
     import io
+    from urllib.error import HTTPError
     deadline = time.monotonic() + 45
     request = urllib.request.Request(
         'https://codeload.github.com/kotiko-oks/VLINX-BE/zip/refs/heads/main',
         headers={'User-Agent': 'VLINX-Updater', 'Cache-Control': 'no-cache'})
+    if etag:
+        request.add_header('If-None-Match', etag)
     _, http_port = read_config_ports()
     openers = [urllib.request.build_opener(), urllib.request.build_opener(
         urllib.request.ProxyHandler({'https': f'http://127.0.0.1:{http_port}'}))]
@@ -587,10 +590,14 @@ def download_extension_archive():
                         raise TimeoutError('Истекло время скачивания обновления')
                     block = response.read1(65536)
                     if not block:
-                        return output.getvalue()
+                        return output.getvalue(), response.headers.get('ETag')
                     output.write(block)
                     if output.tell() > 20 * 1024 * 1024:
                         raise ValueError('Архив обновления слишком большой')
+        except HTTPError as error:
+            if error.code == 304 and etag:
+                return None, etag
+            last_error = error
         except (OSError, ValueError) as error:
             last_error = error
     raise RuntimeError(f'Не удалось скачать обновление: {last_error}')
@@ -610,7 +617,7 @@ def write_update_file(path, data, mode):
             os.unlink(temporary)
 
 
-def install_extension_archive(archive_bytes, install_dir, state_path):
+def install_extension_archive(archive_bytes, install_dir, state_path, etag=None):
     import ast
     import hashlib
     import io
@@ -652,6 +659,9 @@ def install_extension_archive(archive_bytes, install_dir, state_path):
         raise ValueError('В архиве не хватает файлов расширения')
     ast.parse(files['native_host.py'].decode('utf-8'))
     previous = json.loads(state_path.read_text()) if state_path.exists() else {}
+    record = {'version': version, 'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
+    if etag:
+        record['etag'] = etag
     managed = previous.get('files', {})
     removed = set(managed) - set(files)
     for name in set(files) | removed:
@@ -668,7 +678,6 @@ def install_extension_archive(archive_bytes, install_dir, state_path):
     changed = [name for name, data in files.items() if not (install_dir / name).exists() or (install_dir / name).read_bytes() != data]
     removed = [name for name in removed if (install_dir / name).exists()]
     if not changed and not removed:
-        record = {'version': version, 'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
         if record != previous:
             state_path.parent.mkdir(parents=True, exist_ok=True)
             write_update_file(state_path, json.dumps(record).encode(), 0o600)
@@ -698,7 +707,6 @@ def install_extension_archive(archive_bytes, install_dir, state_path):
             mode = snapshots[name][1] if snapshots[name] else (0o755 if name == 'native_host.py' else 0o644)
             write_update_file(target, files[name], mode)
         state_path.parent.mkdir(parents=True, exist_ok=True)
-        record = {'version': version, 'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
         write_update_file(state_path, json.dumps(record).encode(), 0o600)
     except Exception:
         for name, snapshot in reversed(list(snapshots.items())):
@@ -726,7 +734,25 @@ def update_extension():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {'success': False, 'error': 'Обновление уже выполняется'}
-        return install_extension_archive(download_extension_archive(), install_dir, state_dir / f'{identity}.json')
+        state_path = state_dir / f'{identity}.json'
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        etag = state.get('etag')
+        files = state.get('files', {})
+        if etag and files:
+            try:
+                for name, digest in files.items():
+                    path = (install_dir / name).resolve()
+                    if install_dir not in path.parents or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                        etag = None
+                        break
+            except OSError:
+                etag = None
+        else:
+            etag = None
+        archive, etag = download_extension_archive(etag)
+        if archive is None:
+            return {'success': True, 'updated': False, 'version': state['version']}
+        return install_extension_archive(archive, install_dir, state_path, etag)
 
 
 def main():

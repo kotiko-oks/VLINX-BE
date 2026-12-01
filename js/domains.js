@@ -134,8 +134,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const updateStatus = document.getElementById('extensionUpdateStatus');
   document.getElementById('extensionVersion').textContent = 'Версия ' + chrome.runtime.getManifest().version;
   let reloadReady = false;
+  let updateTimer;
 
   function renderUpdate(status = {}) {
+    clearTimeout(updateTimer);
+    if (status.phase === 'checking') {
+      const remaining = status.deadline - Date.now();
+      if (!(remaining > 0)) {
+        renderUpdate({ phase: 'error', error: 'Проверка прервана. Повторите попытку.' });
+        return;
+      }
+      updateTimer = setTimeout(() => {
+        renderUpdate({ phase: 'error', error: 'Истекло время проверки. Повторите попытку.' });
+      }, remaining);
+    }
     reloadReady = status.phase === 'updated';
     updateButton.disabled = status.phase === 'checking';
     updateButton.textContent = reloadReady ? 'Перезагрузить расширение' :
@@ -158,10 +170,12 @@ document.addEventListener('DOMContentLoaded', () => {
       chrome.runtime.reload();
       return;
     }
-    renderUpdate({ phase: 'checking' });
+    renderUpdate({ phase: 'checking', deadline: Date.now() + 70000 });
     try {
       const result = await chrome.runtime.sendMessage({ action: 'updateExtension' });
-      if (!result?.success) renderUpdate({ phase: 'error', error: result?.error || 'Нет ответа от расширения' });
+      renderUpdate(result?.success
+        ? { phase: result.updated ? 'updated' : 'current', version: result.version }
+        : { phase: 'error', error: result?.error || 'Нет ответа от расширения' });
     } catch (error) {
       renderUpdate({ phase: 'error', error: error.message });
     }

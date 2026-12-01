@@ -540,7 +540,7 @@ chrome.storage.local.get('extensionUpdateStatus', data => {
 function updateExtension() {
   if (extensionUpdate) return extensionUpdate;
   extensionUpdate = (async () => {
-    await chrome.storage.local.set({ extensionUpdateStatus: { phase: 'checking' } });
+    await chrome.storage.local.set({ extensionUpdateStatus: { phase: 'checking', deadline: Date.now() + 70000 } });
     const result = await new Promise(resolve => {
       let settled = false;
       const port = chrome.runtime.connectNative(NATIVE_HOST);
@@ -548,11 +548,11 @@ function updateExtension() {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        port.disconnect();
         resolve(result);
+        port.disconnect();
       };
       const timer = setTimeout(() => finish({ success: false, error: 'Истекло время обновления' }), 65000);
-      port.onMessage.addListener(response => finish(response));
+      port.onMessage.addListener(response => finish(response || { success: false, error: 'Пустой ответ системного обработчика' }));
       port.onDisconnect.addListener(() => {
         const error = chrome.runtime.lastError;
         finish({ success: false, error: error?.message || 'Нет ответа от системного обработчика' });
@@ -578,7 +578,9 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.action === 'updateExtension') {
-    updateExtension().then(sendResponse);
+    updateExtension().then(sendResponse, error => {
+      sendResponse({ success: false, error: error.message });
+    });
     return true;
   }
 
