@@ -529,7 +529,59 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'refreshSubscription') refreshSubscription();
 });
 
+let extensionUpdate = null;
+
+chrome.storage.local.get('extensionUpdateStatus', data => {
+  if (data.extensionUpdateStatus?.phase === 'checking' && !extensionUpdate) {
+    chrome.storage.local.set({ extensionUpdateStatus: { phase: 'error', error: 'Обновление прервано. Повторите попытку.' } });
+  }
+});
+
+function updateExtension() {
+  if (extensionUpdate) return extensionUpdate;
+  extensionUpdate = (async () => {
+    await chrome.storage.local.set({ extensionUpdateStatus: { phase: 'checking' } });
+    const result = await new Promise(resolve => {
+      let settled = false;
+      const port = chrome.runtime.connectNative(NATIVE_HOST);
+      const finish = result => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        port.disconnect();
+        resolve(result);
+      };
+      const timer = setTimeout(() => finish({ success: false, error: 'Истекло время обновления' }), 65000);
+      port.onMessage.addListener(response => finish(response));
+      port.onDisconnect.addListener(() => {
+        const error = chrome.runtime.lastError;
+        finish({ success: false, error: error?.message || 'Нет ответа от системного обработчика' });
+      });
+      port.postMessage({ updateExtension: true });
+    });
+    const status = result.success
+      ? { phase: result.updated ? 'updated' : 'current', version: result.version }
+      : { phase: 'error', error: result.error || 'Не удалось обновить расширение' };
+    await chrome.storage.local.set({ extensionUpdateStatus: status });
+    return result;
+  })().catch(async error => {
+    const result = { success: false, error: error.message };
+    await chrome.storage.local.set({ extensionUpdateStatus: { phase: 'error', error: result.error } });
+    return result;
+  }).finally(() => { extensionUpdate = null; });
+  return extensionUpdate;
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.storage.local.remove('extensionUpdateStatus');
+});
+
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
+  if (request.action === 'updateExtension') {
+    updateExtension().then(sendResponse);
+    return true;
+  }
+
   if (request.action === 'refreshSavedSubscription') {
     refreshSavedSubscription(request.id).then(sendResponse);
     return true;

@@ -420,3 +420,17 @@ tr,thead{
   min-width: 0;
   word-break: break-all;
 }
+
+.extension-update{
+  margin-top: 24px;
+  width: 100%;
+}
+
+.extension-update button{
+  width: 100%;
+  box-sizing: border-box;
+}
+
+#extensionUpdateStatus{
+  overflow-wrap: anywhere;
+}

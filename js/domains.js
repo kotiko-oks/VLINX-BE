@@ -130,5 +130,42 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.storage.local.set({ obfuscation: obfuscationCheckbox.checked });
   });
 
+  const updateButton = document.getElementById('updateExtension');
+  const updateStatus = document.getElementById('extensionUpdateStatus');
+  document.getElementById('extensionVersion').textContent = 'Версия ' + chrome.runtime.getManifest().version;
+  let reloadReady = false;
+
+  function renderUpdate(status = {}) {
+    reloadReady = status.phase === 'updated';
+    updateButton.disabled = status.phase === 'checking';
+    updateButton.textContent = reloadReady ? 'Перезагрузить расширение' :
+      status.phase === 'checking' ? 'Обновление…' : 'Обновить расширение';
+    updateStatus.textContent = reloadReady
+      ? `Версия ${status.version} скачана. Перезагрузите расширение.`
+      : status.phase === 'checking' ? 'Проверяем и скачиваем обновление…'
+      : status.phase === 'current' ? 'Обновлений не было.'
+      : status.phase === 'error' ? 'Ошибка: ' + status.error : '';
+  }
+
+  chrome.storage.local.get('extensionUpdateStatus', data => renderUpdate(data.extensionUpdateStatus));
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.extensionUpdateStatus) renderUpdate(changes.extensionUpdateStatus.newValue);
+  });
+
+  updateButton.addEventListener('click', async () => {
+    if (reloadReady) {
+      await chrome.storage.local.remove('extensionUpdateStatus');
+      chrome.runtime.reload();
+      return;
+    }
+    renderUpdate({ phase: 'checking' });
+    try {
+      const result = await chrome.runtime.sendMessage({ action: 'updateExtension' });
+      if (!result?.success) renderUpdate({ phase: 'error', error: result?.error || 'Нет ответа от расширения' });
+    } catch (error) {
+      renderUpdate({ phase: 'error', error: error.message });
+    }
+  });
+
   loadGlobalProxy();
 });

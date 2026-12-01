@@ -565,6 +565,170 @@ def apply_obfuscation(xray_config):
     return xray_config
 
 
+def download_extension_archive():
+    import io
+    deadline = time.monotonic() + 45
+    request = urllib.request.Request(
+        'https://codeload.github.com/kotiko-oks/VLINX-BE/zip/refs/heads/main',
+        headers={'User-Agent': 'VLINX-Updater', 'Cache-Control': 'no-cache'})
+    _, http_port = read_config_ports()
+    openers = [urllib.request.build_opener(), urllib.request.build_opener(
+        urllib.request.ProxyHandler({'https': f'http://127.0.0.1:{http_port}'}))]
+    last_error = None
+    for opener in openers:
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Истекло время скачивания обновления')
+            with opener.open(request, timeout=min(12, remaining)) as response:
+                output = io.BytesIO()
+                while True:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('Истекло время скачивания обновления')
+                    block = response.read1(65536)
+                    if not block:
+                        return output.getvalue()
+                    output.write(block)
+                    if output.tell() > 20 * 1024 * 1024:
+                        raise ValueError('Архив обновления слишком большой')
+        except (OSError, ValueError) as error:
+            last_error = error
+    raise RuntimeError(f'Не удалось скачать обновление: {last_error}')
+
+
+def write_update_file(path, data, mode):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.vlinx-update-', delete=False) as output:
+            temporary = output.name
+            output.write(data)
+            output.flush()
+            os.fchmod(output.fileno(), mode)
+        os.replace(temporary, path)
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def install_extension_archive(archive_bytes, install_dir, state_path):
+    import ast
+    import hashlib
+    import io
+    import stat
+    import zipfile
+    from pathlib import Path, PurePosixPath
+    install_dir = Path(install_dir).resolve()
+    state_path = Path(state_path)
+    files = {}
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        entries = archive.infolist()
+        if len(entries) > 2000 or sum(item.file_size for item in entries) > 64 * 1024 * 1024:
+            raise ValueError('Архив обновления слишком большой')
+        roots = set()
+        for item in entries:
+            parts = item.filename.rstrip('/').split('/')
+            if any(part in ('', '.', '..', '.git', '__pycache__') or '\\' in part for part in parts):
+                raise ValueError('Некорректный путь в архиве')
+            if stat.S_ISLNK(item.external_attr >> 16):
+                raise ValueError('Символические ссылки в обновлении не поддерживаются')
+            roots.add(parts[0])
+            if item.is_dir():
+                continue
+            if len(parts) < 2 or any(part.startswith('_') and part != '_locales' for part in parts[1:]):
+                raise ValueError('Недопустимое имя файла в обновлении')
+            relative = str(PurePosixPath(*parts[1:]))
+            if relative in files:
+                raise ValueError('Повторяющийся файл в архиве')
+            files[relative] = archive.read(item)
+        if len(roots) != 1:
+            raise ValueError('Неверная структура архива')
+    manifest = json.loads(files.get('manifest.json', b'{}'))
+    version = manifest.get('version', '')
+    if manifest.get('name') != 'VLINX' or manifest.get('manifest_version') != 3 or not re.fullmatch(r'\d+(?:\.\d+){0,3}', version):
+        raise ValueError('В архиве отсутствует корректный манифест VLINX')
+    required = ('native_host.py', 'js/background.js', 'js/domains.js', 'js/popup.js',
+                'js/options.js', 'html/domains.html', 'html/popup.html', 'html/options.html', 'css/styles.css')
+    if any(not files.get(name) for name in required):
+        raise ValueError('В архиве не хватает файлов расширения')
+    ast.parse(files['native_host.py'].decode('utf-8'))
+    previous = json.loads(state_path.read_text()) if state_path.exists() else {}
+    managed = previous.get('files', {})
+    removed = set(managed) - set(files)
+    for name in set(files) | removed:
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or any(part in ('..', '.', '.git') for part in relative.parts):
+            raise ValueError('Некорректный путь обновления')
+        target = install_dir / name
+        if target.is_symlink() or any(parent.is_symlink() for parent in target.parents if parent != install_dir and install_dir in parent.parents):
+            raise ValueError('Нельзя обновлять файлы через символические ссылки')
+        if target.exists() and not target.is_file():
+            raise ValueError(f'Вместо файла существует каталог: {name}')
+        if name in removed and target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() != managed[name]:
+            raise ValueError(f'Удалённый из новой версии файл изменён локально: {name}')
+    changed = [name for name, data in files.items() if not (install_dir / name).exists() or (install_dir / name).read_bytes() != data]
+    removed = [name for name in removed if (install_dir / name).exists()]
+    if not changed and not removed:
+        record = {'version': version, 'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
+        if record != previous:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            write_update_file(state_path, json.dumps(record).encode(), 0o600)
+        return {'success': True, 'updated': False, 'version': version}
+    if (install_dir / '.git').exists():
+        result = subprocess.run(['git', '-C', str(install_dir), 'status', '--porcelain'],
+                                capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL)
+        if result.returncode or result.stdout.strip():
+            raise ValueError('В папке расширения есть незакоммиченные изменения. Сначала сохраните их.')
+    snapshots = {}
+    created_dirs = []
+    try:
+        for name in sorted(set(changed) | set(removed), key=lambda name: (name == 'manifest.json', name)):
+            target = install_dir / name
+            snapshots[name] = (target.read_bytes(), stat.S_IMODE(target.stat().st_mode)) if target.exists() else None
+            if name in removed:
+                target.unlink()
+                continue
+            missing = []
+            parent = target.parent
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            for directory in reversed(missing):
+                directory.mkdir()
+                created_dirs.append(directory)
+            mode = snapshots[name][1] if snapshots[name] else (0o755 if name == 'native_host.py' else 0o644)
+            write_update_file(target, files[name], mode)
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        record = {'version': version, 'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
+        write_update_file(state_path, json.dumps(record).encode(), 0o600)
+    except Exception:
+        for name, snapshot in reversed(list(snapshots.items())):
+            target = install_dir / name
+            if snapshot is None:
+                target.unlink(missing_ok=True)
+            else:
+                write_update_file(target, *snapshot)
+        for directory in reversed(created_dirs):
+            directory.rmdir()
+        raise
+    return {'success': True, 'updated': True, 'version': version, 'filesChanged': len(changed) + len(removed)}
+
+
+def update_extension():
+    import fcntl
+    import hashlib
+    from pathlib import Path
+    install_dir = Path(__file__).resolve().parent
+    identity = hashlib.sha256(str(install_dir).encode()).hexdigest()[:20]
+    state_dir = Path(CONFIG_DIR) / 'extension-updates'
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with (state_dir / f'{identity}.lock').open('w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {'success': False, 'error': 'Обновление уже выполняется'}
+        return install_extension_archive(download_extension_archive(), install_dir, state_dir / f'{identity}.json')
+
+
 def main():
     log('Native host started')
     input_data = read_message()
@@ -574,6 +738,9 @@ def main():
 
     try:
         message = json.loads(input_data)
+        if message.get('updateExtension') is True:
+            send_message(update_extension())
+            return
         if 'availability' in message:
             send_message(check_availability(message.get('vlessKey', ''),
                                             message.get('obfuscation', False)))
