@@ -77,7 +77,13 @@ def read_message():
         return message.decode('latin1')
 
 def send_message(message):
-    encoded_message = json.dumps(message).encode('utf-8')
+    encoded_message = json.dumps(message, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    if len(encoded_message) > 1024 * 1024:
+        import gzip
+        packed = base64.b64encode(gzip.compress(encoded_message)).decode('ascii')
+        encoded_message = json.dumps({'encoding': 'gzip-base64', 'data': packed}, separators=(',', ':')).encode('utf-8')
+        if len(encoded_message) > 1024 * 1024:
+            encoded_message = json.dumps({'success': False, 'error': 'Subscription is too large for native messaging'}).encode('utf-8')
     length = len(encoded_message)
     sys.stdout.buffer.write(struct.pack('@I', length))
     sys.stdout.buffer.write(encoded_message)

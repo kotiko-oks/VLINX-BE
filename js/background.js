@@ -270,66 +270,61 @@ function startupConnect() {
   });
 }
 
-function generatePACScript(domainMap, proxyPort = 1080) {
-  if (!domainMap) {
-    console.error('domainMap is undefined');
-    return '';
-  }
+function normalizeDomainPattern(pattern) {
+  return pattern.split('.').map(label => {
+    if (!/[^\x00-\x7f]/.test(label)) return label.toLowerCase();
+    try {
+      return new URL(`http://${label}`).hostname;
+    } catch {
+      return label;
+    }
+  }).join('.');
+}
 
-  const patterns = Object.entries(domainMap)
-    .flatMap(([mainDomain, relatedDomains]) => [
-      `'${mainDomain}'`,
-      ...relatedDomains.map(domain => `'${domain}'`)
-    ])
-    .join(', ');
-
+function generatePACScript(domainMap, proxyPort = 1080, inverted = false) {
+  const patterns = Object.entries(domainMap || {})
+    .flatMap(([mainDomain, relatedDomains]) => [mainDomain, ...relatedDomains])
+    .map(normalizeDomainPattern);
+  const encodedPatterns = JSON.stringify(patterns).replace(/[^\x00-\x7f]/g, char =>
+    '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  const proxy = `SOCKS5 127.0.0.1:${proxyPort}`;
   return `
     function FindProxyForURL(url, host) {
-      const patterns = [${patterns}];
+      const patterns = ${encodedPatterns};
       for (const pattern of patterns) {
         if (shExpMatch(host, pattern)) {
-          return 'SOCKS5 127.0.0.1:${proxyPort}';
+          return ${JSON.stringify(inverted ? 'DIRECT' : proxy)};
         }
       }
-      return 'DIRECT';
+      return ${JSON.stringify(inverted ? proxy : 'DIRECT')};
     }
   `;
 }
 
 function applyProxySettings(proxyPort = 1080) {
   console.log('[VLINX] applyProxySettings called with port =', proxyPort);
-  chrome.storage.local.get(['domainMap', 'globalProxy'], (data) => {
-    const globalProxy = !!data.globalProxy;
-    const domainMap = data.domainMap || {};
-
-    if (globalProxy) {
-      const proxySettings = {
-        mode: 'fixed_servers',
-        rules: {
-          singleProxy: {
-            scheme: 'socks5',
-            host: '127.0.0.1',
-            port: proxyPort
-          }
+  chrome.storage.local.get(['domainMap', 'globalProxy', 'invertedProxy', 'excludedDomainMap'], (data) => {
+    const inverted = !!(data.globalProxy || data.invertedProxy);
+    const domainMap = (inverted ? data.excludedDomainMap : data.domainMap) || {};
+    const proxySettings = {
+      mode: 'pac_script',
+      pacScript: { data: generatePACScript(domainMap, proxyPort, inverted) }
+    };
+    chrome.proxy.settings.set({ value: proxySettings, scope: 'regular' }, () => {
+      const error = chrome.runtime.lastError;
+      if (error) {
+        const message = 'Ошибка настройки прокси: ' + error.message;
+        console.error(message);
+        chrome.storage.local.set({ startupError: message });
+        return;
+      }
+      chrome.storage.local.get('startupError', data => {
+        if (data.startupError?.startsWith('Ошибка настройки прокси: ')) {
+          chrome.storage.local.set({ startupError: null });
         }
-      };
-
-      chrome.proxy.settings.set({ value: proxySettings, scope: 'regular' }, () => {
-        console.log('Global proxy settings applied (all traffic) on port', proxyPort);
       });
-    } else {
-      const pacScript = generatePACScript(domainMap, proxyPort);
-      const proxySettings = {
-        mode: 'pac_script',
-        pacScript: {
-          data: pacScript
-        }
-      };
-
-      chrome.proxy.settings.set({ value: proxySettings, scope: 'regular' }, () => {
-        console.log('Proxy settings applied with PAC script on port', proxyPort);
-      });
-    }
+      console.log('Proxy settings applied with PAC script on port', proxyPort);
+    });
   });
 }
 
@@ -342,7 +337,8 @@ function trackRequests() {
       const relatedDomain = relatedUrl.hostname;
 
       if (mainDomain !== relatedDomain) {
-        chrome.storage.local.get(['domainMap', 'noAutoRelated'], (data) => {
+        chrome.storage.local.get(['domainMap', 'noAutoRelated', 'invertedProxy', 'globalProxy'], (data) => {
+          if (data.globalProxy || data.invertedProxy) return;
           const domainMap = data.domainMap || {};
           const noAutoRelated = data.noAutoRelated || {};
           let updated = false;
@@ -439,37 +435,77 @@ function getDeviceId() {
 function fetchSubscription(subUrl) {
   return new Promise((resolve) => {
     getDeviceId().then(deviceId => {
-      chrome.runtime.sendNativeMessage(NATIVE_HOST, { subscription: subUrl, deviceId }, (response) => {
+      chrome.runtime.sendNativeMessage(NATIVE_HOST, { subscription: subUrl, deviceId }, async (response) => {
         if (chrome.runtime.lastError) {
           resolve({ success: false, error: chrome.runtime.lastError.message });
           return;
         }
-        resolve(response || { success: false, error: 'No response' });
+        try {
+          if (response && response.encoding === 'gzip-base64') {
+            const bytes = Uint8Array.from(atob(response.data), c => c.charCodeAt(0));
+            const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+            response = JSON.parse(await new Response(stream).text());
+          }
+          resolve(response || { success: false, error: 'No response' });
+        } catch (error) {
+          resolve({ success: false, error: 'Subscription decode failed: ' + error.message });
+        }
       });
     });
   });
 }
 
-async function refreshSubscription() {
-  const data = await chrome.storage.local.get(['subscriptions', 'active', 'isConnected', 'useLocalProxy']);
-  const subscriptions = data.subscriptions || [];
-  if (!subscriptions.length) return;
+const subscriptionRefreshes = new Map();
+let subscriptionWrites = Promise.resolve();
 
-  const updated = await Promise.all(subscriptions.map(async (sub) => {
-    const resp = await fetchSubscription(sub.url);
-    if (!resp.success) {
-      console.error('Refresh failed for', sub.url, resp.error);
-      return sub; // оставляем старые данные
+function refreshSavedSubscription(id) {
+  if (subscriptionRefreshes.has(id)) return subscriptionRefreshes.get(id);
+
+  const refresh = (async () => {
+    const data = await chrome.storage.local.get('subscriptions');
+    const sub = (data.subscriptions || []).find((item) => item.id === id);
+    if (!sub) return { success: false, error: 'Подписка не найдена' };
+
+    const result = await fetchSubscription(sub.url);
+    if (!result.success || !Array.isArray(result.servers) || !result.servers.length) {
+      return { success: false, error: result.error || 'Не удалось обновить подписку' };
     }
-    return { ...sub, servers: resp.servers, info: resp.info, updatedAt: Date.now() };
-  }));
 
-  await chrome.storage.local.set({ subscriptions: updated });
+    const write = subscriptionWrites.then(async () => {
+      const { subscriptions = [], active } = await chrome.storage.local.get(['subscriptions', 'active']);
+      const index = subscriptions.findIndex((item) => item.id === id && item.url === sub.url);
+      if (index < 0) return { success: false, error: 'Подписка не найдена' };
+
+      const current = subscriptions[index];
+      subscriptions[index] = { ...current, servers: result.servers, info: result.info, updatedAt: Date.now() };
+      const changes = { subscriptions };
+      if (active?.type === 'sub' && active.subId === id) {
+        const key = current.servers?.[active.serverIdx]?.key;
+        const serverIndex = result.servers.findIndex((server) => server.key === key);
+        if (serverIndex >= 0 && serverIndex !== active.serverIdx) changes.active = { ...active, serverIdx: serverIndex };
+      }
+      await chrome.storage.local.set(changes);
+      return { success: true, count: result.servers.length };
+    });
+    subscriptionWrites = write.catch(() => {});
+    return write;
+  })().catch(() => ({ success: false, error: 'Не удалось обновить подписку' }))
+    .finally(() => subscriptionRefreshes.delete(id));
+  subscriptionRefreshes.set(id, refresh);
+  return refresh;
+}
+
+async function refreshSubscription() {
+  const { subscriptions = [] } = await chrome.storage.local.get('subscriptions');
+  const updated = await Promise.all(subscriptions.map((sub) => refreshSavedSubscription(sub.id)));
+  const data = await chrome.storage.local.get(['subscriptions', 'active', 'isConnected', 'useLocalProxy']);
 
   // Если активен сервер из подписки — переподключаем с новым ключом
   const active = data.active;
   if (data.isConnected && !data.useLocalProxy && active && active.type === 'sub') {
-    const sub = updated.find(s => s.id === active.subId);
+    const index = subscriptions.findIndex((sub) => sub.id === active.subId);
+    if (!updated[index]?.success) return;
+    const sub = (data.subscriptions || []).find((item) => item.id === active.subId);
     if (sub && sub.servers.length) {
       const idx = Math.min(active.serverIdx || 0, sub.servers.length - 1);
       const key = sub.servers[idx].key;
@@ -494,6 +530,11 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
+  if (request.action === 'refreshSavedSubscription') {
+    refreshSavedSubscription(request.id).then(sendResponse);
+    return true;
+  }
+
   if (request.action === 'startServerCheck' && ['ping', 'availability'].includes(request.kind)) {
     startServerCheck(request.kind, request.source).then(sendResponse);
     return true;
@@ -619,7 +660,7 @@ function stopNative(sendResponse) {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && (changes.domainMap || changes.globalProxy)) {
+  if (area === 'local' && (changes.domainMap || changes.globalProxy || changes.invertedProxy || changes.excludedDomainMap)) {
     chrome.storage.local.get(['isConnected', 'proxyPort'], (data) => {
       if (data.isConnected) {
         const proxyPort = data.proxyPort || 1080;
@@ -630,6 +671,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 function shExpMatch(str, pattern) {
+  pattern = normalizeDomainPattern(pattern);
   const escapedPattern = pattern.replace(/([.+^$[\]\\(){}|-])/g, '\\$1');
   const regexPattern = escapedPattern.replace(/\*/g, '.*').replace(/\?/g, '.');
   const regex = new RegExp(`^${regexPattern}$`);

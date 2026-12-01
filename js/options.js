@@ -40,19 +40,13 @@ document.addEventListener('DOMContentLoaded', () => {
         refreshBtn.title = 'Обновить';
         refreshBtn.addEventListener('click', () => {
           infoTd.textContent = 'Загрузка...';
-          chrome.runtime.sendMessage({ action: 'fetchSubscription', subscriptionUrl: sub.url }, (resp) => {
+          chrome.runtime.sendMessage({ action: 'refreshSavedSubscription', id: sub.id }, (resp) => {
+            const error = chrome.runtime.lastError;
             if (!resp || !resp.success) {
-              infoTd.textContent = 'Ошибка: ' + (resp ? resp.error : 'нет ответа');
+              infoTd.textContent = resp?.error || error?.message || 'Не удалось обновить подписку';
               return;
             }
-            chrome.storage.local.get('subscriptions', (d) => {
-              const list = d.subscriptions || [];
-              const idx = list.findIndex(s => s.id === sub.id);
-              if (idx !== -1) {
-                list[idx] = { ...list[idx], servers: resp.servers, info: resp.info, updatedAt: Date.now() };
-                chrome.storage.local.set({ subscriptions: list }, loadSubscriptions);
-              }
-            });
+            loadSubscriptions();
           });
         });
 

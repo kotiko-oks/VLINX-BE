@@ -15,21 +15,35 @@ document.addEventListener('DOMContentLoaded', async () => {
   const availabilityBtn = document.getElementById('availabilityBtn');
   const checkProgress = document.getElementById('checkProgress');
   const copySourceBtn = document.getElementById('copySource');
+  const refreshSourceBtn = document.getElementById('refreshSource');
+  const sourceRefreshStatus = document.getElementById('sourceRefreshStatus');
   const copyServerBtn = document.getElementById('copyServer');
   const useLocalProxyCheckbox = document.getElementById('useLocalProxy');
   const sourceSection = document.getElementById('sourceSection');
 
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  const currentTab = tabs[0];
-  const currentUrl = currentTab.url;
-  const currentDomain = new URL(currentUrl).hostname;
+  let currentDomain = '';
+  try {
+    const [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const currentUrl = new URL(currentTab?.url || currentTab?.pendingUrl || '');
+    if (['http:', 'https:'].includes(currentUrl.protocol)) {
+      currentDomain = currentUrl.hostname;
+    }
+  } catch {
+    currentDomain = '';
+  }
   currentDomainElement.value = currentDomain;
+  currentDomainElement.placeholder = currentDomain ? '' : 'Нет доступного домена';
 
   const data = await chrome.storage.local.get([
-    'vlessKey', 'domainMap', 'isConnected', 'startupError',
+    'vlessKey', 'domainMap', 'isConnected', 'startupError', 'invertedProxy', 'excludedDomainMap', 'globalProxy',
     'subscriptions', 'manualKeys', 'active', 'useLocalProxy', 'pingCache', 'availabilityCache'
   ]);
-  const domainMap = data.domainMap || {};
+  const inverted = !!(data.globalProxy || data.invertedProxy);
+  const mapKey = inverted ? 'excludedDomainMap' : 'domainMap';
+  const flagsKey = inverted ? 'excludedNoAutoRelated' : 'noAutoRelated';
+  const domainMap = data[mapKey] || {};
+  addDomainButton.title = inverted ? 'Исключить домен из VPN' : 'Добавить домен в VPN';
+  removeDomainButton.title = inverted ? 'Убрать совпадающие исключения, вернуть VPN' : 'Удалить совпадающие правила VPN';
   let isConnected = data.isConnected || false;
   const startupError = data.startupError || null;
   let subscriptions = data.subscriptions || [];
@@ -72,20 +86,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
 
-    const isDomainConnected = Object.keys(domainMap).some(mainDomain => shExpMatch(currentDomain, mainDomain));
-    if (isDomainConnected) {
-      removeDomainButton.classList.remove('hidden');
-    } else {
-      addDomainButton.classList.remove('hidden');
-    }
-
-    updateStatus(
-      isConnected ? (
-        isDomainConnected ?
-        `Подключено к ${currentDomain}`
-        : `Прокси активен, но ${currentDomain} не в списке VPN`
-      ) : 'Прокси отключен'
-    );
+    updateDomainStatus();
 
     updateUI(isConnected);
   }
@@ -95,15 +96,22 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    if (changes.active) active = changes.active.newValue || null;
     if (changes.pingCache) pingCache = changes.pingCache.newValue || {};
     if (changes.availabilityCache) availabilityCache = changes.availabilityCache.newValue || {};
     if (changes.pingCache || changes.availabilityCache) updateServerLabels();
     if (changes.subscriptions || changes.manualKeys) {
       const selected = resolveSelectedActive();
+      const key = resolveSelectedKey();
       if (changes.subscriptions) subscriptions = changes.subscriptions.newValue || [];
       if (changes.manualKeys) manualKeys = changes.manualKeys.newValue || [];
+      if (changes.subscriptions && selected?.type === 'sub') {
+        const servers = subscriptions.find((sub) => sub.id === selected.subId)?.servers || [];
+        const index = servers.findIndex((server) => server.key === key);
+        if (index >= 0) selected.serverIdx = index;
+      }
       renderSources(subscriptions, manualKeys, selected);
-      applyLocalProxyMode();
+      if (useLocalProxy) serverSelectContainer.classList.add('hidden');
     }
   });
 
@@ -144,8 +152,31 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   sourceSelect.addEventListener('change', () => {
     const val = sourceSelect.value;
+    sourceRefreshStatus.textContent = '';
     renderServerSelect(val, subscriptions, manualKeys);
     if (isConnected) autoReconnect();
+  });
+
+  refreshSourceBtn.addEventListener('click', async () => {
+    const source = sourceSelect.value;
+    const [type, id] = source.split(':');
+    if (type !== 'sub') return;
+    refreshSourceBtn.disabled = true;
+    refreshSourceBtn.textContent = 'Загрузка…';
+    sourceRefreshStatus.textContent = '';
+    let result;
+    try {
+      result = await chrome.runtime.sendMessage({ action: 'refreshSavedSubscription', id });
+    } catch (_) {
+      result = null;
+    } finally {
+      refreshSourceBtn.disabled = false;
+      refreshSourceBtn.textContent = 'Обновить';
+    }
+    if (source === sourceSelect.value) {
+      sourceRefreshStatus.textContent = result?.success ?
+        `Обновлено · серверов: ${result.count}` : result?.error || 'Не удалось обновить подписку';
+    }
   });
 
   copySourceBtn.addEventListener('click', () => {
@@ -197,32 +228,42 @@ document.addEventListener('DOMContentLoaded', async () => {
     connectWithKey(key);
   }
 
-  addDomainButton.addEventListener('click', async () => {
-    const mainDomain = currentDomain
-    if (mainDomain) {
-      domainMap[mainDomain] = [];
-      await chrome.storage.local.set({ domainMap });
-      updateStatus(`Добавлен основной домен ${mainDomain} в список VPN`);
-      if (shExpMatch(currentDomain, mainDomain)) {
-        addDomainButton.classList.add('hidden');
-        removeDomainButton.classList.remove('hidden');
-      }
+  function matchesCurrentDomain(pattern) {
+    return shExpMatch(currentDomain, pattern) || domainMap[pattern].some(domain => shExpMatch(currentDomain, domain));
+  }
+
+  function updateDomainStatus() {
+    const listed = Object.keys(domainMap).some(matchesCurrentDomain);
+    addDomainButton.classList.toggle('hidden', listed || !currentDomain);
+    removeDomainButton.classList.toggle('hidden', !listed || !currentDomain);
+    if (!currentDomain) {
+      updateStatus(isConnected ? 'Прокси активен. Откройте сайт для настройки домена.' : 'Прокси отключен');
+      return;
     }
+    const usesVPN = inverted ? !listed : listed;
+    updateStatus(isConnected
+      ? `${currentDomain}: ${usesVPN ? 'через VPN' : 'напрямую'}`
+      : 'Прокси отключен');
+  }
+
+  addDomainButton.addEventListener('click', async () => {
+    if (!currentDomain) return;
+    domainMap[currentDomain] = [];
+    await chrome.storage.local.set({ [mapKey]: domainMap });
+    updateDomainStatus();
   });
 
   removeDomainButton.addEventListener('click', async () => {
-    const matchingMainDomains = Object.keys(domainMap).filter(mainDomain => shExpMatch(currentDomain, mainDomain));
-    if (matchingMainDomains.length > 0) {
-      const mainDomainToRemove = matchingMainDomains[0];
-      const flagData = await chrome.storage.local.get('noAutoRelated');
-      let noAutoRelated = flagData.noAutoRelated || {};
-      delete noAutoRelated[mainDomainToRemove];
-      delete domainMap[mainDomainToRemove];
-      await chrome.storage.local.set({ domainMap, noAutoRelated });
-      updateStatus(`Удален основной домен ${mainDomainToRemove} из списка VPN`);
-      removeDomainButton.classList.add('hidden');
-      addDomainButton.classList.remove('hidden');
+    if (!currentDomain) return;
+    const matchingPatterns = Object.keys(domainMap).filter(matchesCurrentDomain);
+    const flagData = await chrome.storage.local.get(flagsKey);
+    const flags = flagData[flagsKey] || {};
+    for (const pattern of matchingPatterns) {
+      delete domainMap[pattern];
+      delete flags[pattern];
     }
+    await chrome.storage.local.set({ [mapKey]: domainMap, [flagsKey]: flags });
+    updateDomainStatus();
   });
 
   connectButton.addEventListener('click', async () => {
@@ -394,6 +435,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const [type, id] = srcValue.split(':');
     const sub = type === 'sub' && subs.find(s => s.id === id);
     const manual = type === 'manual' && manuals.find(k => k.id === id);
+    refreshSourceBtn.classList.toggle('hidden', !sub);
     displayedSourceId = id;
     displayedVersion = sub?.updatedAt ?? null;
     displayedServers = sub?.servers || (manual ? [manual] : []);
@@ -430,7 +472,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  function normalizeDomainPattern(pattern) {
+    return pattern.split('.').map(label => {
+      if (!/[^\x00-\x7f]/.test(label)) return label.toLowerCase();
+      try {
+        return new URL(`http://${label}`).hostname;
+      } catch {
+        return label;
+      }
+    }).join('.');
+  }
+
   function shExpMatch(str, pattern) {
+    pattern = normalizeDomainPattern(pattern);
     const escapedPattern = pattern.replace(/([.+^$[\]\\(){}|-])/g, '\\$1');
     const regexPattern = escapedPattern.replace(/\*/g, '.*').replace(/\?/g, '.');
     const regex = new RegExp(`^${regexPattern}$`);

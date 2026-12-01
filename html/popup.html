@@ -30,8 +30,10 @@
     <h3>Источник:</h3>
     <div style="display:flex;gap:6px;align-items:center;width:100%;min-width:0">
       <select id="sourceSelect" style="flex:1;min-width:0;padding:8px;border:1px solid #d1d5db;border-radius:6px;font-family:inherit"></select>
+      <button id="refreshSource" type="button" class="hidden" style="padding:6px 8px;font-size:0.8rem;background:#6b7280" title="Обновить подписку">Обновить</button>
       <div id="copySource" class="btn-copy btn-" title="Копировать URL подписки или ключ"></div>
     </div>
+    <div id="sourceRefreshStatus" class="sub-info" role="status"></div>
   </div>
 
   <div id="serverSelectContainer" class="margin0-0-16 hidden">

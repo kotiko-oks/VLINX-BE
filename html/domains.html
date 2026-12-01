@@ -17,9 +17,10 @@
   </nav>
 
   <div class="margin0-0-16 flex global_proxy">
-    <span>Распространять прокси на весь браузер</span>
+    <span>VPN для всего браузера, кроме исключений</span>
     <input type="checkbox" id="globalProxy">
   </div>
+  <p id="routingHint"></p>
 
   <div class="margin0-0-16 flex global_proxy">
     <span>Включить обфускацию (мультиплексирование + фрагментирование)</span>
@@ -29,7 +30,7 @@
   <table class="flex margin0-0-16 fixed-table">
     <thead>
       <tr class="flex">
-        <th>Паттерн</th>
+        <th id="domainHeading">Паттерн</th>
         <th>Связанные домены</th>
       </tr>
     </thead>
