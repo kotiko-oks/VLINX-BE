@@ -429,6 +429,25 @@ tr,thead{
 .extension-update button{
   width: 100%;
   box-sizing: border-box;
+  background-color: var(--blue);
+  color: #ffffff;
+  font-weight: 600;
+  min-height: 42px;
+  cursor: pointer;
+}
+
+#updateExtension:hover:not(:disabled){
+  filter: brightness(0.9);
+}
+
+#updateExtension:focus-visible{
+  outline: 3px solid #93c5fd;
+  outline-offset: 3px;
+}
+
+#updateExtension:disabled{
+  opacity: 0.65;
+  cursor: wait;
 }
 
 #extensionUpdateStatus{

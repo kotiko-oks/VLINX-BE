@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "VLINX",
   "description": "Browser extension to establish a VPN connection using a VLESS key",
-  "version": "3.1",
+  "version": "3.1.1",
   "permissions": [
     "proxy",
     "nativeMessaging",
