@@ -489,7 +489,12 @@ function refreshSavedSubscription(id) {
     });
     subscriptionWrites = write.catch(() => {});
     return write;
-  })().catch(() => ({ success: false, error: 'Не удалось обновить подписку' }))
+  })().catch(error => ({
+    success: false,
+    error: /quota|QUOTA_BYTES/i.test(error?.message || '')
+      ? 'Не хватает места в хранилище расширения. Обновите и перезагрузите VLINX.'
+      : 'Не удалось обновить подписку: ' + (error?.message || 'неизвестная ошибка')
+  }))
     .finally(() => subscriptionRefreshes.delete(id));
   subscriptionRefreshes.set(id, refresh);
   return refresh;
