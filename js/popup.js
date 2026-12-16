@@ -96,7 +96,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    if (changes.active) active = changes.active.newValue || null;
+    if (changes.active) {
+      active = changes.active.newValue || null;
+      if (isConnected && !useLocalProxy && active && !changes.subscriptions) {
+        renderSources(subscriptions, manualKeys, active);
+      }
+    }
     if (changes.pingCache) pingCache = changes.pingCache.newValue || {};
     if (changes.availabilityCache) availabilityCache = changes.availabilityCache.newValue || {};
     if (changes.pingCache || changes.availabilityCache) updateServerLabels();

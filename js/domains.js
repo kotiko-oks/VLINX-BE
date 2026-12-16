@@ -106,6 +106,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const globalProxyCheckbox = document.getElementById('globalProxy');
   const obfuscationCheckbox = document.getElementById('obfuscation');
 
+  const reconnect = document.getElementById('autoReconnect');
+  chrome.storage.local.get('autoReconnect', data => {
+    reconnect.checked = !!data.autoReconnect;
+  });
+  reconnect.addEventListener('change', () => {
+    chrome.storage.local.set({ autoReconnect: reconnect.checked });
+  });
+
   function loadGlobalProxy() {
     chrome.storage.local.get(['globalProxy', 'obfuscation', 'invertedProxy'], (data) => {
       inverted = !!(data.globalProxy || data.invertedProxy);

@@ -454,6 +454,25 @@ def build_config_from_json(raw_json):
     socks_port = find_local_socks_port(xray_config)
     return xray_config, socks_port
 
+def check_active_vpn():
+    port = read_config_socks_port()
+    if not port or not (1 <= port <= 65535):
+        return {'success': False, 'unreachable': True, 'error': 'Нет порта SOCKS'}
+    for url in ('https://www.google.com/generate_204', 'https://telegram.org/', 'https://openai.com/'):
+        try:
+            result = subprocess.run(
+                ['curl', '-q', '--silent', '--head', '--output', os.devnull, '--write-out', '%{http_code}',
+                 '--noproxy', '', '--socks5-hostname', f'127.0.0.1:{port}',
+                 '--connect-timeout', '3', '--max-time', '5', url],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=6, text=True)
+        except OSError:
+            return {'success': False, 'error': 'Не удалось запустить curl'}
+        except subprocess.TimeoutExpired:
+            continue
+        if result.returncode == 0 and result.stdout.isdigit() and 200 <= int(result.stdout) < 400:
+            return {'success': True, 'port': port}
+    return {'success': False, 'unreachable': True}
+
 def check_availability(raw_value, obfuscation):
     try:
         raw_value = raw_value.strip()
@@ -767,11 +786,14 @@ def main():
         if message.get('updateExtension') is True:
             send_message(update_extension())
             return
+        if message.get('healthCheck') is True:
+            send_message(check_active_vpn())
+            return
         if 'availability' in message:
             send_message(check_availability(message.get('vlessKey', ''),
                                             message.get('obfuscation', False)))
             return
-        log('Parsed message: ' + str(message))
+        log('Request fields: ' + ', '.join(message))
 
         if 'status' in message:
             pids = get_xray_pids()
@@ -861,7 +883,7 @@ def main():
         new_config_text = json.dumps(xray_config, ensure_ascii=False, indent=2)
 
         # Сервис уже поднят с тем же конфигом (например, при старте браузера), не дёргаем соединение
-        if get_service_pids() and not get_legacy_pids():
+        if not message.get('forceRestart') and get_service_pids() and not get_legacy_pids():
             try:
                 with open(CONFIG_FILE, encoding='utf-8') as f:
                     same = f.read() == new_config_text

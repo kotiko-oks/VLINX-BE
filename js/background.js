@@ -4,17 +4,17 @@ const serverCheckQueue = [];
 const serverCheckRuns = {};
 let activeServerChecks = 0;
 
-function runNativeServerCheck(request) {
+function runNativeServerCheck(request, timeout = 12000) {
   return new Promise((resolve) => {
     const port = chrome.runtime.connectNative(NATIVE_HOST);
     const timer = setTimeout(() => {
-      port.disconnect();
       resolve(null);
-    }, 12000);
+      port.disconnect();
+    }, timeout);
     port.onMessage.addListener((result) => {
       clearTimeout(timer);
-      port.disconnect();
       resolve(result);
+      port.disconnect();
     });
     port.onDisconnect.addListener(() => {
       clearTimeout(timer);
@@ -79,13 +79,13 @@ function publishServerCheck(kind, progress) {
   chrome.runtime.sendMessage({ action: 'serverCheckProgress', kind, progress }).catch(() => {});
 }
 
-async function startServerCheck(kind, source) {
+async function startServerCheck(kind, source, snapshot = null) {
   if (serverCheckRuns[kind]) return { error: 'Проверка уже идёт' };
-  const run = { progress: { source, done: 0, total: 0 }, cancelled: false };
+  const run = { progress: { source, done: 0, total: 0 }, cancelled: false, automatic: !!snapshot };
   serverCheckRuns[kind] = run;
   try {
     const [type, id] = source.split(':');
-    const data = await chrome.storage.local.get(['subscriptions', 'manualKeys', 'obfuscation']);
+    const data = snapshot || await chrome.storage.local.get(['subscriptions', 'manualKeys', 'obfuscation']);
     const sub = type === 'sub' && (data.subscriptions || []).find((item) => item.id === id);
     const manual = type === 'manual' && (data.manualKeys || []).find((item) => item.id === id);
     const servers = sub?.servers || (manual ? [manual] : []);
@@ -113,6 +113,9 @@ async function startServerCheck(kind, source) {
       const entry = cache[id];
       const previous = entry?.results ? (entry.version === version ? entry.results : {}) : entry || {};
       cache[id] = { version, results: { ...previous, ...Object.fromEntries(batch) } };
+      if (kind === 'availability' && run.progress.done + batch.length === checks.length) {
+        cache[id].checkedAt = Date.now();
+      }
       await chrome.storage.local.set({ [cacheName]: cache });
       run.progress.done += batch.length;
       publishServerCheck(kind, run.progress);
@@ -137,7 +140,7 @@ async function startServerCheck(kind, source) {
       }
     }
 
-    await Promise.all(Array.from({ length: Math.min(checks.length, MAX_SERVER_CHECKS) }, worker));
+    await Promise.all(Array.from({ length: Math.min(checks.length, snapshot ? 5 : MAX_SERVER_CHECKS) }, worker));
     if (pending.length && !run.cancelled) await saveResults(pending);
     return {};
   } catch (error) {
@@ -259,7 +262,7 @@ function startupConnect() {
         if (response && response.success) {
           const port = response.port || 1080;
           logPort('startupConnect', port);
-          chrome.storage.local.set({ proxyPort: port, startupError: null }, () => applyProxySettings(port));
+          chrome.storage.local.set({ vlessKey, proxyPort: port, startupError: null }, () => applyProxySettings(port));
         } else {
           const err = (response && response.error) || 'Нет ответа от native host';
           chrome.storage.local.set({ startupError: err });
@@ -366,7 +369,8 @@ function trackRequests() {
   );
 }
 
-function checkXrayStatus() {
+async function checkXrayStatus() {
+  if (watching(await chrome.storage.local.get(watchSettings))) return;
   chrome.runtime.sendNativeMessage(NATIVE_HOST, { status: true }, (response) => {
     if (chrome.runtime.lastError) {
       console.error('Native error:', chrome.runtime.lastError.message);
@@ -377,7 +381,7 @@ function checkXrayStatus() {
     const actualPort = response && response.port ? response.port : null;
 
     chrome.storage.local.get(
-      ['isConnected', 'proxyPort', 'vlessKey', 'obfuscation', 'subscriptions', 'manualKeys', 'active', 'useLocalProxy'],
+      ['isConnected', 'proxyPort', 'vlessKey', 'obfuscation', 'subscriptions', 'manualKeys', 'active', 'useLocalProxy', 'autoReconnect'],
       (data) => {
         const isConnected = data.isConnected || false;
         const proxyPort = data.proxyPort || 1080;
@@ -390,6 +394,7 @@ function checkXrayStatus() {
           return;
         }
 
+        if (watching(data)) return;
         if (isConnected && !isRunning) {
           const vlessKey = resolveActiveKey(data);
           const obfuscation = !!data.obfuscation;
@@ -503,7 +508,8 @@ function refreshSavedSubscription(id) {
 async function refreshSubscription() {
   const { subscriptions = [] } = await chrome.storage.local.get('subscriptions');
   const updated = await Promise.all(subscriptions.map((sub) => refreshSavedSubscription(sub.id)));
-  const data = await chrome.storage.local.get(['subscriptions', 'active', 'isConnected', 'useLocalProxy']);
+  const data = await chrome.storage.local.get(['subscriptions', 'active', 'isConnected', 'useLocalProxy', 'autoReconnect']);
+  if (watching(data)) return;
 
   // Если активен сервер из подписки — переподключаем с новым ключом
   const active = data.active;
@@ -529,9 +535,189 @@ async function refreshSubscription() {
   }
 }
 
-chrome.alarms.create('refreshSubscription', { periodInMinutes: 60 * 24 });
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'refreshSubscription') refreshSubscription();
+const DAY = 24 * 60 * 60 * 1000;
+const WATCH = 'vpnHealth';
+const watchSettings = ['autoReconnect', 'isConnected', 'useLocalProxy'];
+let revision = 0;
+let monitoring = false;
+let scanning = false;
+let connectionQueue = Promise.resolve();
+
+function manageConnection(task) {
+  const operation = connectionQueue.then(task);
+  connectionQueue = operation.catch(() => {});
+  return operation;
+}
+
+function watching(data) {
+  return data.autoReconnect && data.isConnected && !data.useLocalProxy;
+}
+
+async function ensureAlarm(name, minutes, enabled = true) {
+  const alarm = await chrome.alarms.get(name);
+  if (!enabled) {
+    if (alarm) await chrome.alarms.clear(name);
+  } else if (alarm?.periodInMinutes !== minutes) {
+    await chrome.alarms.create(name, { periodInMinutes: minutes });
+  }
+}
+
+async function syncWatch() {
+  const settings = await chrome.storage.local.get(watchSettings);
+  await ensureAlarm(WATCH, 1, !!watching(settings));
+}
+
+function sources(data) {
+  return [
+    ...(data.subscriptions || []).map(sub => ({
+      id: sub.id, source: 'sub:' + sub.id, version: sub.updatedAt ?? null,
+      servers: sub.servers || [], selection: index => ({ type: 'sub', subId: sub.id, serverIdx: index })
+    })),
+    ...(data.manualKeys || []).map(item => ({
+      id: item.id, source: 'manual:' + item.id, version: null,
+      servers: [item], selection: () => ({ type: 'manual', keyId: item.id })
+    }))
+  ];
+}
+
+async function scanAvailability() {
+  if (scanning || serverCheckRuns.availability) return;
+  scanning = true;
+  try {
+    const epoch = scanEpoch;
+    const settings = await chrome.storage.local.get([...watchSettings, 'availabilityDue']);
+    if (!watching(settings) || settings.availabilityDue > Date.now()) return;
+    const data = await chrome.storage.local.get(['subscriptions', 'manualKeys', 'availabilityCache', 'obfuscation']);
+    let due = Date.now() + DAY;
+    for (const item of sources(data)) {
+      if (!item.servers.length) continue;
+      const cached = data.availabilityCache?.[item.id];
+      const expires = (cached?.checkedAt || 0) + DAY;
+      if (cached?.version === item.version && expires > Date.now()) {
+        due = Math.min(due, expires);
+        continue;
+      }
+      if (epoch !== scanEpoch || serverCheckRuns.availability) return;
+      const result = await startServerCheck('availability', item.source, data);
+      if (result.error || epoch !== scanEpoch) return;
+    }
+    if (epoch === scanEpoch) await chrome.storage.local.set({ availabilityDue: due });
+  } finally {
+    scanning = false;
+  }
+}
+
+function alternatives(data, current) {
+  const candidates = [];
+  for (const item of sources(data)) {
+    const entry = data.availabilityCache?.[item.id];
+    if (!entry || entry.version !== item.version) continue;
+    item.servers.forEach(({ key }, index) => {
+      const ms = entry.results?.[index];
+      if (key && key !== current && Number.isFinite(ms) && ms >= 0) {
+        candidates.push({ key, ms, active: item.selection(index) });
+      }
+    });
+  }
+  return candidates.sort((a, b) => a.ms - b.ms);
+}
+
+const checkTunnel = () => runNativeServerCheck({ healthCheck: true }, 21000);
+
+async function savePort(port, changes = {}) {
+  await chrome.storage.local.set({ ...changes, proxyPort: port, startupError: null });
+  applyProxySettings(port);
+}
+
+async function recoverVPN(epoch) {
+  if (epoch !== revision) return;
+  const data = await chrome.storage.local.get([...watchSettings, 'vlessKey', 'obfuscation', 'active',
+    'subscriptions', 'manualKeys', 'availabilityCache', 'recoveryOffset']);
+  const original = data.vlessKey || resolveActiveKey(data);
+  if (!original || !watching(data) || epoch !== revision) return;
+  const obfuscation = !!data.obfuscation;
+  const connect = (vlessKey, forceRestart = false) =>
+    runNativeServerCheck({ vlessKey, obfuscation, forceRestart }, 35000);
+  const restarted = await connect(original, true);
+  if (epoch !== revision || !restarted) return;
+  if (restarted.success) {
+    await savePort(restarted.port || 1080);
+    const health = await checkTunnel();
+    if (epoch !== revision || !health?.unreachable) return;
+  }
+
+  const unique = new Map();
+  for (const candidate of alternatives(data, original)) {
+    if (!unique.has(candidate.key)) unique.set(candidate.key, candidate);
+  }
+  const candidates = [...unique.values()];
+  const offset = data.recoveryOffset || 0;
+  const count = Math.min(3, candidates.length);
+  for (let i = 0; i < count; i++) {
+    if (epoch !== revision) return;
+    const { key, active } = candidates[(offset + i) % candidates.length];
+    const probe = await queueServerCheck({ availability: true, vlessKey: key, obfuscation }, {});
+    if (epoch !== revision) return;
+    if (!probe?.success) continue;
+    let accepted = false;
+    try {
+      const result = await connect(key);
+      if (epoch !== revision) return;
+      if (result?.success && (await checkTunnel())?.success && epoch === revision) {
+        await savePort(result.port || 1080, { active, vlessKey: key, recoveryOffset: 0 });
+        accepted = true;
+        return;
+      }
+    } finally {
+      if (!accepted) {
+        const restored = await connect(original);
+        if (restored?.success) await savePort(restored.port || 1080);
+      }
+    }
+  }
+  if (epoch === revision && count < candidates.length) {
+    await chrome.storage.local.set({ recoveryOffset: (offset + count) % candidates.length });
+  }
+}
+
+async function monitorVPN() {
+  if (monitoring) return;
+  monitoring = true;
+  try {
+    const epoch = revision;
+    const data = await chrome.storage.local.get([...watchSettings, 'proxyPort', 'recoveryOffset']);
+    if (!watching(data) || epoch !== revision) return;
+    const health = await checkTunnel();
+    if (epoch !== revision) return;
+    if (health?.success) {
+      if (data.recoveryOffset) await chrome.storage.local.remove('recoveryOffset');
+      if (health.port !== data.proxyPort) await savePort(health.port);
+    } else if (health?.unreachable) {
+      await manageConnection(() => recoverVPN(epoch));
+    } else {
+      console.warn('VLINX: проверка VPN не выполнена', health?.error || 'Нет ответа');
+    }
+  } finally {
+    monitoring = false;
+  }
+}
+
+let scanEpoch = 0;
+function invalidateScan() {
+  scanEpoch++;
+  const run = serverCheckRuns.availability;
+  if (run?.automatic) run.cancelled = true;
+  return chrome.storage.local.remove('availabilityDue');
+}
+
+ensureAlarm('refreshSubscription', 24 * 60).catch(console.error);
+syncWatch().catch(console.error);
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === 'refreshSubscription') refreshSubscription().catch(console.error);
+  if (alarm.name === WATCH) {
+    monitorVPN().catch(console.error);
+    scanAvailability().catch(console.error);
+  }
 });
 
 let extensionUpdate = null;
@@ -605,12 +791,14 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   }
 
   if (request.action === 'clearServerChecks') {
+    revision++;
+    invalidateScan().catch(console.error);
     for (const run of Object.values(serverCheckRuns)) run.cancelled = true;
     chrome.storage.local.set({ pingCache: {}, availabilityCache: {} }).then(() => sendResponse());
     return true;
   }
 
-  console.log('Received message:', JSON.stringify(request));
+  console.log('Received action:', request.action);
 
   if (request.action === 'fetchSubscription') {
     fetchSubscription(request.subscriptionUrl).then(sendResponse);
@@ -644,6 +832,15 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     return true;
   }
 
+  if (request.action === 'connect' || request.action === 'disconnect') {
+    revision++;
+    manageConnection(() => new Promise(resolve => handleConnection(request, resolve)))
+      .then(sendResponse, () => sendResponse({ status: 'Error: Ошибка подключения' }));
+    return true;
+  }
+});
+
+function handleConnection(request, sendResponse) {
   if (request.action === 'connect') {
     chrome.storage.local.get(['obfuscation', 'useLocalProxy'], (obfData) => {
       if (obfData.useLocalProxy) {
@@ -695,9 +892,7 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
       stopNative(sendResponse);
     });
   }
-
-  return true;
-});
+}
 
 function stopNative(sendResponse) {
   console.log('Sending stop to native');
@@ -719,7 +914,13 @@ function stopNative(sendResponse) {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && (changes.domainMap || changes.globalProxy || changes.invertedProxy || changes.excludedDomainMap)) {
+  if (area !== 'local') return;
+  const settingsChanged = watchSettings.some(key => changes[key]);
+  const sourcesChanged = changes.subscriptions || changes.manualKeys || changes.obfuscation;
+  if (settingsChanged || sourcesChanged || changes.active || changes.vlessKey) revision++;
+  if (settingsChanged) syncWatch().catch(console.error);
+  if (settingsChanged || sourcesChanged) invalidateScan().catch(console.error);
+  if (changes.domainMap || changes.globalProxy || changes.invertedProxy || changes.excludedDomainMap) {
     chrome.storage.local.get(['isConnected', 'proxyPort'], (data) => {
       if (data.isConnected) {
         const proxyPort = data.proxyPort || 1080;
@@ -741,6 +942,6 @@ chrome.runtime.onStartup.addListener(startupConnect);
 chrome.runtime.onInstalled.addListener(startupConnect);
 
 // Даём startupConnect время отработать перед первой проверкой
-setTimeout(checkXrayStatus, 10 * 1000);
-setInterval(checkXrayStatus, 30 * 1000);
+setTimeout(() => checkXrayStatus().catch(console.error), 10 * 1000);
+setInterval(() => checkXrayStatus().catch(console.error), 30 * 1000);
 trackRequests();
