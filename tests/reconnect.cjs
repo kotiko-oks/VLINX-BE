@@ -215,38 +215,39 @@ test('settings checkbox stores the choice and restores it on reopen', async () =
   assert.equal(alarms.vpnHealth.periodInMinutes, 1);
 });
 
-test('automatic selection excludes Freedom labels and primary direct outbounds before probing', async () => {
+test('automatic selection ignores labels and skips only primary freedom outbounds', async () => {
   const direct = JSON.stringify({ outbounds: [{ protocol: 'freedom' }, { protocol: 'vless' }] });
-  const vpn = JSON.stringify({ outbounds: [{ protocol: 'hysteria' }, { protocol: 'freedom' }] });
+  const vpn = JSON.stringify({ remarks: 'FREEDOM', outbounds: [{ protocol: 'hysteria' }, { protocol: 'freedom' }] });
+  const link = 'vless://example.org#%46reedom%20US';
+  const manual = JSON.stringify({ id: 'Freedom', outbounds: [{ protocol: 'vless' }] });
   const { context, calls, data } = setup({
     subscriptions: [{ id: 's', updatedAt: 12, servers: [
-      { key: 'a' }, { key: 'b', name: 'DE | FrEeDoM 01' }, { key: direct }, { key: vpn }
+      { key: 'a' }, { key: direct, name: 'DE' }, { key: vpn, name: 'DE | Freedom 01' }
     ] }],
-    manualKeys: [
-      { id: 'm', name: 'My key', key: 'vless://example.org#%46reedom%20US' },
-      { id: 'n', name: 'Other', key: JSON.stringify({remarks: 'FREEDOM'}) },
-      { id: 'p', name: 'Freedom', key: 'custom' }
-    ],
+    manualKeys: [{ id: 'm', name: 'My key', key: link }, { id: 'n', name: 'Other', key: manual }],
     availabilityCache: {
-      s: {version:12, results:{0:1, 1:2, 2:3, 3:100}},
-      m: {version:null, results:{0:4}}, n: {version:null, results:{0:5}}, p: {version:null, results:{0:6}}
+      s: { version: 12, results: { 0: 1, 1: 2, 2: 3 } },
+      m: { version: null, results: { 0: 4 } }, n: { version: null, results: { 0: 5 } }
     }
   }, [down, ok, down, ok, ok, ok]);
+  assert.deepEqual(Array.from(context.alternatives(data, 'a'), item => item.key), [vpn, link, manual]);
   await context.monitorVPN();
   assert.deepEqual(calls, ['health','restart:a','health','probe:' + vpn,'connect:' + vpn,'health']);
-  assert.equal(data.active.serverIdx, 3);
+  assert.equal(data.active.serverIdx, 2);
   assert.equal(data.vlessKey, vpn);
 });
 
-test('Freedom remains available for manual checks but never becomes the only automatic fallback', async () => {
+test('a direct manual key is still checked but never selected as fallback', async () => {
+  const direct = JSON.stringify({ outbounds: [{ protocol: 'freedom' }] });
   const { context, calls, data } = setup({
-    subscriptions: [{ id: 's', updatedAt: 12, servers: [{key:'a'}, {key:'b', name:'Freedom'}] }],
-    manualKeys: []
+    subscriptions: [{ id: 's', updatedAt: 12, servers: [{ key: 'a' }] }],
+    manualKeys: [{ id: 'm', key: direct, name: 'Fast' }],
+    availabilityCache: { m: { version: null, results: { 0: 1 } } }
   }, [down, ok, down]);
   await context.monitorVPN();
   assert.deepEqual(calls, ['health','restart:a','health']);
   assert.equal(data.vlessKey, 'a');
-  await context.startServerCheck('availability', 'sub:s');
-  assert.deepEqual(calls.slice(3), ['probe:a','probe:b']);
+  await context.startServerCheck('availability', 'manual:m');
+  assert.deepEqual(calls.slice(3), ['probe:' + direct]);
   assert.equal(context.alternatives(data, 'a').length, 0);
 });

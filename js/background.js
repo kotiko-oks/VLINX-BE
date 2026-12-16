@@ -607,22 +607,12 @@ async function scanAvailability() {
   }
 }
 
-function isFreedomServer({ name, key }) {
-  if (/freedom/i.test(name)) return true;
-  if (key.trimStart().startsWith('{')) {
-    try {
-      const config = JSON.parse(key);
-      return /freedom/i.test(config.remarks || config.id) ||
-        /^freedom$/i.test(config.outbounds?.[0]?.protocol);
-    } catch {
-      return false;
-    }
-  }
-  const label = key.split('#')[1] || '';
+function hasFreedomPrimary(key) {
+  if (!key.trimStart().startsWith('{')) return false;
   try {
-    return /freedom/i.test(decodeURIComponent(label));
+    return /^freedom$/i.test(JSON.parse(key).outbounds?.[0]?.protocol);
   } catch {
-    return /freedom/i.test(label);
+    return false;
   }
 }
 
@@ -631,10 +621,9 @@ function alternatives(data, current) {
   for (const item of sources(data)) {
     const entry = data.availabilityCache?.[item.id];
     if (!entry || entry.version !== item.version) continue;
-    item.servers.forEach((server, index) => {
-      const { key } = server;
+    item.servers.forEach(({ key }, index) => {
       const ms = entry.results?.[index];
-      if (key && key !== current && Number.isFinite(ms) && ms >= 0 && !isFreedomServer(server)) {
+      if (key && key !== current && Number.isFinite(ms) && ms >= 0 && !hasFreedomPrimary(key)) {
         candidates.push({ key, ms, active: item.selection(index) });
       }
     });
