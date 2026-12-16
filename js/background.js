@@ -607,14 +607,34 @@ async function scanAvailability() {
   }
 }
 
+function isFreedomServer({ name, key }) {
+  if (/freedom/i.test(name)) return true;
+  if (key.trimStart().startsWith('{')) {
+    try {
+      const config = JSON.parse(key);
+      return /freedom/i.test(config.remarks || config.id) ||
+        /^freedom$/i.test(config.outbounds?.[0]?.protocol);
+    } catch {
+      return false;
+    }
+  }
+  const label = key.split('#')[1] || '';
+  try {
+    return /freedom/i.test(decodeURIComponent(label));
+  } catch {
+    return /freedom/i.test(label);
+  }
+}
+
 function alternatives(data, current) {
   const candidates = [];
   for (const item of sources(data)) {
     const entry = data.availabilityCache?.[item.id];
     if (!entry || entry.version !== item.version) continue;
-    item.servers.forEach(({ key }, index) => {
+    item.servers.forEach((server, index) => {
+      const { key } = server;
       const ms = entry.results?.[index];
-      if (key && key !== current && Number.isFinite(ms) && ms >= 0) {
+      if (key && key !== current && Number.isFinite(ms) && ms >= 0 && !isFreedomServer(server)) {
         candidates.push({ key, ms, active: item.selection(index) });
       }
     });
