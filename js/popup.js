@@ -113,7 +113,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (changes.subscriptions && selected?.type === 'sub') {
         const servers = subscriptions.find((sub) => sub.id === selected.subId)?.servers || [];
         const index = servers.findIndex((server) => server.key === key);
-        if (index >= 0) selected.serverIdx = index;
+        selected.serverIdx = index;
       }
       renderSources(subscriptions, manualKeys, selected);
       if (useLocalProxy) serverSelectContainer.classList.add('hidden');
@@ -205,6 +205,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   serverSelect.addEventListener('change', () => {
+    sourceRefreshStatus.textContent = '';
     if (isConnected) autoReconnect(); 
   });
 
@@ -288,6 +289,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (type === 'sub') {
       const sub = subscriptions.find(s => s.id === id);
       if (!sub || !sub.servers.length) return null;
+      if (serverSelect.selectedIndex < 0) return null;
       const idx = parseInt(serverSelect.value, 10) || 0;
       return sub.servers[idx] ? sub.servers[idx].key : null;
     } else {
@@ -453,6 +455,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (sub && active?.subId === id && active.serverIdx === index) option.selected = true;
       serverSelect.appendChild(option);
     });
+    if (sub && active?.subId === id && active.serverIdx === -1) {
+      serverSelect.selectedIndex = -1;
+      sourceRefreshStatus.textContent = 'Прежнего ключа больше нет в подписке. Выберите сервер.';
+    }
     updateServerLabels();
     renderCheckProgress();
 

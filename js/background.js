@@ -39,7 +39,7 @@ function drainServerChecks() {
       continue;
     }
     activeServerChecks++;
-    runNativeServerCheck(request).catch(() => ({ success: false, error: 'Ошибка проверки' })).then((result) => {
+    runNativeServerCheck(request, request.verifyCandidate ? 24000 : 12000).catch(() => ({ success: false, error: 'Ошибка проверки' })).then((result) => {
       activeServerChecks--;
       resolve(result);
       drainServerChecks();
@@ -114,6 +114,7 @@ async function startServerCheck(kind, source, snapshot = null) {
       const previous = entry?.results ? (entry.version === version ? entry.results : {}) : entry || {};
       cache[id] = { version, results: { ...previous, ...Object.fromEntries(batch) } };
       if (kind === 'availability' && run.progress.done + batch.length === checks.length) {
+        cache[id].target = 'telegram';
         cache[id].checkedAt = Date.now();
       }
       await chrome.storage.local.set({ [cacheName]: cache });
@@ -199,6 +200,7 @@ function logPort(where, port) {
 
 // Резолвит актуальный ключ по active, с фолбэком на сохранённый vlessKey
 function resolveActiveKey(data) {
+  if (data.active?.type === 'sub' && data.vlessKey) return data.vlessKey;
   const active = data.active;
   if (active) {
     if (active.type === 'sub') {
@@ -477,7 +479,7 @@ function refreshSavedSubscription(id) {
     }
 
     const write = subscriptionWrites.then(async () => {
-      const { subscriptions = [], active } = await chrome.storage.local.get(['subscriptions', 'active']);
+      const { subscriptions = [], active, vlessKey } = await chrome.storage.local.get(['subscriptions', 'active', 'vlessKey']);
       const index = subscriptions.findIndex((item) => item.id === id && item.url === sub.url);
       if (index < 0) return { success: false, error: 'Подписка не найдена' };
 
@@ -485,9 +487,9 @@ function refreshSavedSubscription(id) {
       subscriptions[index] = { ...current, servers: result.servers, info: result.info, updatedAt: Date.now() };
       const changes = { subscriptions };
       if (active?.type === 'sub' && active.subId === id) {
-        const key = current.servers?.[active.serverIdx]?.key;
+        const key = vlessKey || current.servers?.[active.serverIdx]?.key;
         const serverIndex = result.servers.findIndex((server) => server.key === key);
-        if (serverIndex >= 0 && serverIndex !== active.serverIdx) changes.active = { ...active, serverIdx: serverIndex };
+        if (serverIndex !== active.serverIdx) changes.active = { ...active, serverIdx: serverIndex };
       }
       await chrome.storage.local.set(changes);
       return { success: true, count: result.servers.length };
@@ -517,9 +519,8 @@ async function refreshSubscription() {
     const index = subscriptions.findIndex((sub) => sub.id === active.subId);
     if (!updated[index]?.success) return;
     const sub = (data.subscriptions || []).find((item) => item.id === active.subId);
-    if (sub && sub.servers.length) {
-      const idx = Math.min(active.serverIdx || 0, sub.servers.length - 1);
-      const key = sub.servers[idx].key;
+    if (sub?.servers?.[active.serverIdx]) {
+      const key = sub.servers[active.serverIdx].key;
       chrome.storage.local.set({ vlessKey: key });
       chrome.storage.local.get('obfuscation', (obfData) => {
         const obfuscation = !!obfData.obfuscation;
@@ -571,11 +572,11 @@ function sources(data) {
   return [
     ...(data.subscriptions || []).map(sub => ({
       id: sub.id, source: 'sub:' + sub.id, version: sub.updatedAt ?? null,
-      servers: sub.servers || [], selection: index => ({ type: 'sub', subId: sub.id, serverIdx: index })
+      servers: sub.servers || []
     })),
     ...(data.manualKeys || []).map(item => ({
       id: item.id, source: 'manual:' + item.id, version: null,
-      servers: [item], selection: () => ({ type: 'manual', keyId: item.id })
+      servers: [item]
     }))
   ];
 }
@@ -585,15 +586,15 @@ async function scanAvailability() {
   scanning = true;
   try {
     const epoch = scanEpoch;
-    const settings = await chrome.storage.local.get([...watchSettings, 'availabilityDue']);
-    if (!watching(settings) || settings.availabilityDue > Date.now()) return;
+    const settings = await chrome.storage.local.get([...watchSettings, 'availabilityDue', 'availabilityTarget']);
+    if (!watching(settings) || (settings.availabilityTarget === 'telegram' && settings.availabilityDue > Date.now())) return;
     const data = await chrome.storage.local.get(['subscriptions', 'manualKeys', 'availabilityCache', 'obfuscation']);
     let due = Date.now() + DAY;
     for (const item of sources(data)) {
       if (!item.servers.length) continue;
       const cached = data.availabilityCache?.[item.id];
       const expires = (cached?.checkedAt || 0) + DAY;
-      if (cached?.version === item.version && expires > Date.now()) {
+      if (cached?.target === 'telegram' && cached.version === item.version && expires > Date.now()) {
         due = Math.min(due, expires);
         continue;
       }
@@ -601,34 +602,61 @@ async function scanAvailability() {
       const result = await startServerCheck('availability', item.source, data);
       if (result.error || epoch !== scanEpoch) return;
     }
-    if (epoch === scanEpoch) await chrome.storage.local.set({ availabilityDue: due });
+    if (epoch === scanEpoch) await chrome.storage.local.set({ availabilityDue: due, availabilityTarget: 'telegram' });
   } finally {
     scanning = false;
   }
 }
 
-function hasFreedomPrimary(key) {
-  if (!key.trimStart().startsWith('{')) return false;
+function hasRussianLabel(value) {
+  const text = String(value || '').normalize('NFKC').toLowerCase();
+  return /🇷🇺|росси|russia|москв|петербург|moscow|moskva|petersburg|(?:^|[^\p{L}])(?:ru|rus|рф|ру|рус|msk|мск|spb|спб)(?!\p{L})/u.test(text);
+}
+
+function hasRussianHost(host) {
+  return typeof host === 'string' && hasRussianLabel(host.split('.')[0]);
+}
+
+function excludedServer(server) {
+  if ([server.name, server.country, server.countryCode, server.region].some(hasRussianLabel) || hasRussianHost(server.host)) return true;
+  const key = server.key.trim();
   try {
-    return /^freedom$/i.test(JSON.parse(key).outbounds?.[0]?.protocol);
-  } catch {
+    if (key.startsWith('{')) {
+      const config = JSON.parse(key);
+      const primary = config.outbounds?.[0];
+      if (!primary || /^freedom$/i.test(primary.protocol)) return true;
+      const settings = primary.settings;
+      const endpoint = settings?.vnext?.[0] || settings?.servers?.[0] || settings;
+      return [config.remarks, config.country, config.countryCode, config.region, primary.tag].some(hasRussianLabel) ||
+        hasRussianHost(endpoint?.address);
+    }
+    if (/^vless:\/\//i.test(key)) {
+      const url = new URL(key);
+      return hasRussianHost(url.hostname) || hasRussianLabel(decodeURIComponent(url.hash));
+    }
     return false;
+  } catch {
+    return true;
   }
 }
 
 function alternatives(data, current) {
+  const active = data.active;
+  if (active?.type !== 'sub' || !active.subId) return [];
+  const sub = data.subscriptions?.find(item => item.id === active.subId);
+  const entry = data.availabilityCache?.[active.subId];
+  if (!sub || !entry || entry.version !== (sub.updatedAt ?? null)) return [];
   const candidates = [];
-  for (const item of sources(data)) {
-    const entry = data.availabilityCache?.[item.id];
-    if (!entry || entry.version !== item.version) continue;
-    item.servers.forEach(({ key }, index) => {
-      const ms = entry.results?.[index];
-      if (key && key !== current && Number.isFinite(ms) && ms >= 0 && !hasFreedomPrimary(key)) {
-        candidates.push({ key, ms, active: item.selection(index) });
-      }
-    });
+  for (const [serverIdx, server] of (sub.servers || []).entries()) {
+    const ms = entry.results?.[serverIdx];
+    if (typeof server?.key !== 'string' || !server.key || server.key === current || !Number.isFinite(ms) || ms < 0 || excludedServer(server)) continue;
+    candidates.push({ key: server.key, ms, active: { ...active, serverIdx } });
   }
   return candidates.sort((a, b) => a.ms - b.ms);
+}
+
+function allowedExit(result) {
+  return result?.success && /^[A-Z]{2}$/.test(result.country) && !['RU', 'XX', 'ZZ', 'EU'].includes(result.country);
 }
 
 const checkTunnel = () => runNativeServerCheck({ healthCheck: true }, 21000);
@@ -665,14 +693,14 @@ async function recoverVPN(epoch) {
   for (let i = 0; i < count; i++) {
     if (epoch !== revision) return;
     const { key, active } = candidates[(offset + i) % candidates.length];
-    const probe = await queueServerCheck({ availability: true, vlessKey: key, obfuscation }, {});
+    const probe = await queueServerCheck({ availability: true, verifyCandidate: true, vlessKey: key, obfuscation }, {});
     if (epoch !== revision) return;
-    if (!probe?.success) continue;
+    if (!allowedExit(probe)) continue;
     let accepted = false;
     try {
       const result = await connect(key);
       if (epoch !== revision) return;
-      if (result?.success && (await checkTunnel())?.success && epoch === revision) {
+      if (result?.success && allowedExit(await runNativeServerCheck({ verifyExit: true }, 21000)) && epoch === revision) {
         await savePort(result.port || 1080, { active, vlessKey: key, recoveryOffset: 0 });
         accepted = true;
         return;
@@ -826,17 +854,8 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   }
 
   if (request.action === 'getActiveKey') {
-    chrome.storage.local.get(['subscriptions', 'manualKeys', 'active'], (data) => {
-      const active = data.active;
-      if (!active) { sendResponse({ key: null }); return; }
-      if (active.type === 'sub') {
-        const sub = (data.subscriptions || []).find(s => s.id === active.subId);
-        const key = sub && sub.servers[active.serverIdx] ? sub.servers[active.serverIdx].key : null;
-        sendResponse({ key });
-      } else {
-        const mk = (data.manualKeys || []).find(k => k.id === active.keyId);
-        sendResponse({ key: mk ? mk.key : null });
-      }
+    chrome.storage.local.get(['subscriptions', 'manualKeys', 'active', 'vlessKey'], data => {
+      sendResponse({ key: resolveActiveKey(data) });
     });
     return true;
   }

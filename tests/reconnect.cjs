@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
 const source = fs.readFileSync('js/background.js', 'utf8');
-const ok = { success: true, port: 10808 };
+const ok = { success: true, port: 10808, country: 'FI' };
 const down = { success: false, unreachable: true };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -59,7 +59,7 @@ function setup(overrides = {}, replies = []) {
       connectNative() {
         return { onMessage: event(), onDisconnect: event(), disconnect() {},
           postMessage(request) {
-            calls.push(request.healthCheck ? 'health' : (request.availability ? 'probe:' :
+            calls.push(request.verifyExit ? 'exit' : request.healthCheck ? 'health' : (request.availability ? 'probe:' :
               request.forceRestart ? 'restart:' : 'connect:') + request.vlessKey);
             const next = replies.shift();
             Promise.resolve(next ?? { success: true, ms: 10 }).then(result => this.onMessage.emit(result));
@@ -84,7 +84,7 @@ test('disabled, disconnected and managed elsewhere', async () => {
 });
 
 test('one minute alarm, healthy tunnel, no duplicate work, disable', async () => {
-  const { local, chrome, calls, alarms } = setup({ availabilityDue: Date.now() + 60000 }, [ok]);
+  const { local, chrome, calls, alarms } = setup({ availabilityTarget: 'telegram', availabilityDue: Date.now() + 60000 }, [ok]);
   await flush();
   assert.equal(alarms.vpnHealth.periodInMinutes, 1);
   assert.equal(alarms.refreshSubscription.periodInMinutes, 1440);
@@ -105,9 +105,9 @@ test('restart same key before switching, stop if restored', async () => {
 });
 
 test('check fastest alternative before and after switching', async () => {
-  const { context, calls, data } = setup({}, [down, ok, down, ok, {success:true, port:1080}, {success:true, port:1080}]);
+  const { context, calls, data } = setup({}, [down, ok, down, ok, {success:true, port:1080}, {success:true, country:'FI'}]);
   await context.monitorVPN();
-  assert.deepEqual(calls, ['health','restart:a','health','probe:c','connect:c','health']);
+  assert.deepEqual(calls, ['health','restart:a','health','probe:c','connect:c','exit']);
   assert.equal(data.vlessKey, 'c');
   assert.equal(data.proxyPort, 1080);
   assert.deepEqual(data.active, { type: 'sub', subId: 's', serverIdx: 2 });
@@ -116,18 +116,18 @@ test('check fastest alternative before and after switching', async () => {
 test('failed restart, skip unresponsive key and restore original on failed post-check', async () => {
   const { context, calls, data } = setup({}, [down, down, down, ok, ok, down, ok]);
   await context.monitorVPN();
-  assert.deepEqual(calls, ['health','restart:a','probe:c','probe:b','connect:b','health','connect:a']);
+  assert.deepEqual(calls, ['health','restart:a','probe:c','probe:b','connect:b','exit','connect:a']);
   assert.equal(data.vlessKey, 'a');
   assert.equal(data.active.serverIdx, 0);
 });
 
-test('ignore changed subscription and ping, use available manual key', async () => {
+test('ignore stale results without leaving the current subscription', async () => {
   const { context, data, calls } = setup({pingCache: {s:{results:{1:1}}},
     availabilityCache:{s:{version:11,results:{1:5}},m:{version:null,results:{0:14}}}
   }, [down, ok, down, ok, ok, ok]);
   await context.monitorVPN();
-  assert.deepEqual(calls, ['health','restart:a','health','probe:other','connect:other','health']);
-  assert.deepEqual(data.active, {type:'manual', keyId:'m'});
+  assert.deepEqual(calls, ['health','restart:a','health']);
+  assert.equal(data.active.subId, 's');
 });
 
 test('daily checks reuse saved results, include all sources and refresh after expiry', async () => {
@@ -168,13 +168,13 @@ test('no restart on native error or missing dependency', async () => {
 
 test('three failed alternatives do not block later candidates', async () => {
   const {context, calls, data} = setup({
-    manualKeys: ['e','f','g','h'].map(key => ({id:key,key})),
-    availabilityCache: Object.fromEntries(['e','f','g','h'].map((key,i) => [key,{version:null,results:{0:i+1}}]))
+    subscriptions: [{id:'s',servers:['a','e','f','g','h'].map(key => ({key}))}],
+    availabilityCache: {s:{version:null,results:[0,1,2,3,4]}}
   }, [down,ok,down,down,down,down,down,ok,down,ok,ok,ok]);
   await context.monitorVPN();
   await context.monitorVPN();
   assert.deepEqual(calls, ['health','restart:a','health','probe:e','probe:f','probe:g',
-    'health','restart:a','health','probe:h','connect:h','health']);
+    'health','restart:a','health','probe:h','connect:h','exit']);
   assert.equal(data.vlessKey, 'h');
 });
 
@@ -215,24 +215,25 @@ test('settings checkbox stores the choice and restores it on reopen', async () =
   assert.equal(alarms.vpnHealth.periodInMinutes, 1);
 });
 
-test('automatic selection ignores labels and skips only primary freedom outbounds', async () => {
+test('the Freedom filter checks the primary outbound and ignores the Freedom label', async () => {
   const direct = JSON.stringify({ outbounds: [{ protocol: 'freedom' }, { protocol: 'vless' }] });
   const vpn = JSON.stringify({ remarks: 'FREEDOM', outbounds: [{ protocol: 'hysteria' }, { protocol: 'freedom' }] });
   const link = 'vless://example.org#%46reedom%20US';
   const manual = JSON.stringify({ id: 'Freedom', outbounds: [{ protocol: 'vless' }] });
   const { context, calls, data } = setup({
     subscriptions: [{ id: 's', updatedAt: 12, servers: [
-      { key: 'a' }, { key: direct, name: 'DE' }, { key: vpn, name: 'DE | Freedom 01' }
+      { key: 'a' }, { key: direct, name: 'DE' }, { key: vpn, name: 'DE | Freedom 01' },
+      { key: link }, { key: manual }
     ] }],
     manualKeys: [{ id: 'm', name: 'My key', key: link }, { id: 'n', name: 'Other', key: manual }],
     availabilityCache: {
-      s: { version: 12, results: { 0: 1, 1: 2, 2: 3 } },
+      s: { version: 12, results: { 0: 1, 1: 2, 2: 3, 3: 4, 4: 5 } },
       m: { version: null, results: { 0: 4 } }, n: { version: null, results: { 0: 5 } }
     }
   }, [down, ok, down, ok, ok, ok]);
   assert.deepEqual(Array.from(context.alternatives(data, 'a'), item => item.key), [vpn, link, manual]);
   await context.monitorVPN();
-  assert.deepEqual(calls, ['health','restart:a','health','probe:' + vpn,'connect:' + vpn,'health']);
+  assert.deepEqual(calls, ['health','restart:a','health','probe:' + vpn,'connect:' + vpn,'exit']);
   assert.equal(data.active.serverIdx, 2);
   assert.equal(data.vlessKey, vpn);
 });
@@ -250,4 +251,93 @@ test('a direct manual key is still checked but never selected as fallback', asyn
   await context.startServerCheck('availability', 'manual:m');
   assert.deepEqual(calls.slice(3), ['probe:' + direct]);
   assert.equal(context.alternatives(data, 'a').length, 0);
+});
+
+test('faster keys outside this subscription and Russian labels never reach the probe', async () => {
+  const hidden = JSON.stringify({ remarks: 'Россия', outbounds: [{ protocol: 'vless' }] });
+  const servers = [{key:'a'}, {key:'r1', name:'Россия 1'}, {key:'r2', name:'🇷🇺 Fast'},
+    {key:'r3', name:'[RU] #2'}, {key:'r4', name:'Russia Moscow'}, {key:'r5', countryCode:'RU'},
+    {key:'vless://example.org#%D0%A0%D0%A4'}, {key:hidden}, {key:'r6', name:'Санкт-Петербург'},
+    {key:'b', name:'Frankfurt', host:'de.provider.ru'}, {key:'c', name:'Brussels'}];
+  const {context, calls, data} = setup({
+    subscriptions: [{id:'other', servers:[{key:'outside'}]}, {id:'s', updatedAt:12, servers}],
+    availabilityCache: {
+      s:{version:12,results:servers.map((_, i) => i + 2)},
+      other:{version:null,results:[0]}, m:{version:null,results:[1]}
+    }
+  }, [down,ok,down,ok,ok,ok]);
+  assert.deepEqual(Array.from(context.alternatives(data,'a'), item => item.key), ['b','c']);
+  await context.monitorVPN();
+  assert.deepEqual(calls, ['health','restart:a','health','probe:b','connect:b','exit']);
+  assert.equal(data.active.subId, 's');
+  assert.equal(data.vlessKey, 'b');
+});
+
+test('reject RU or unknown exit before connecting, including old native responses', async () => {
+  for (const country of ['RU','XX','ZZ','',undefined]) {
+    const {context, calls, data} = setup({}, [down,ok,down,{success:true,country},ok,ok,ok]);
+    await context.monitorVPN();
+    assert.deepEqual(calls, ['health','restart:a','health','probe:c','probe:b','connect:b','exit']);
+    assert.equal(data.vlessKey, 'b');
+  }
+});
+
+test('reject a changed exit after switching and restore the old key', async () => {
+  const {context, calls, data} = setup({}, [down,ok,down,ok,ok,{success:true,country:'RU'},ok,down]);
+  await context.monitorVPN();
+  assert.deepEqual(calls, ['health','restart:a','health','probe:c','connect:c','exit','connect:a','probe:b']);
+  assert.equal(data.vlessKey,'a');
+  assert.deepEqual(data.active,{type:'sub',subId:'s',serverIdx:0});
+});
+
+test('manual, missing and deleted sources never move to a subscription', async () => {
+  for (const active of [{type:'manual',keyId:'m'}, null, {type:'sub',subId:'deleted',serverIdx:0}]) {
+    const {context, calls, data} = setup({active,vlessKey:'other'}, [down,ok,down]);
+    await context.monitorVPN();
+    assert.deepEqual(calls, ['health','restart:other','health']);
+    assert.deepEqual(data.active,active);
+  }
+});
+
+test('subscription refresh never adopts a new server at the previous index', async () => {
+  const {context, data, chrome, calls} = setup({autoReconnect:false,deviceId:'test'});
+  let servers = [{key:'r',name:'Россия'}];
+  chrome.runtime.sendNativeMessage = (_, request, cb) => {
+    if (request.subscription) cb({success:true,servers});
+    else {calls.push(request.vlessKey); cb(ok);}
+  };
+  data.subscriptions[0].url = 'https://example.org/';
+  await context.refreshSubscription();
+  assert.deepEqual(calls, []);
+  assert.equal(data.active.serverIdx, -1);
+  assert.equal(context.resolveActiveKey(data), 'a');
+  const response = await new Promise(resolve => chrome.runtime.onMessage.emit({action:'getActiveKey'}, {}, resolve));
+  assert.equal(response.key,'a');
+  servers = [...servers, {key:'a'}];
+  await context.refreshSavedSubscription('s');
+  assert.equal(data.active.serverIdx,1);
+});
+
+test('manual server selection cancels the pending automatic choice', async () => {
+  let finish;
+  const {context, local, calls, data} = setup({}, [down,ok,down,new Promise(r => {finish = r;})]);
+  const check = context.monitorVPN();
+  await flush();
+  await local.set({active:{type:'sub',subId:'new',serverIdx:0},vlessKey:'chosen'});
+  finish(ok);
+  await check;
+  assert.equal(data.vlessKey,'chosen');
+  assert.deepEqual(calls,['health','restart:a','health','probe:c']);
+});
+
+test('a saved Google check cannot suppress a new Telegram scan', async () => {
+  const {context, calls, data} = setup({
+    availabilityDue: Date.now() + 86400000,
+    availabilityCache: {s:{version:12,checkedAt:Date.now(),results:[1,2,3,4]}}
+  });
+  await context.scanAvailability();
+  assert.deepEqual(calls, ['probe:a','probe:b','probe:c','probe:d','probe:other']);
+  assert.equal(data.availabilityCache.s.target, 'telegram');
+  await context.scanAvailability();
+  assert.equal(calls.length, 5);
 });

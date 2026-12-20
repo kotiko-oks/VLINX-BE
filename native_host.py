@@ -188,7 +188,6 @@ def parse_servers_from_text(text):
     return servers
 
 def parse_vless_url(vless_url):
-    log('Parsing VLESS URL: ' + vless_url)
     parsed = urlparse(vless_url)
     if parsed.scheme != 'vless':
         raise ValueError("Invalid VLESS URL")
@@ -454,17 +453,66 @@ def build_config_from_json(raw_json):
     socks_port = find_local_socks_port(xray_config)
     return xray_config, socks_port
 
+TELEGRAM_URL = 'https://telegram.org/'
+
+def probe_https(port, url, head=False, limit=5):
+    mode = ['--head', '--output', os.devnull, '--write-out', '%{http_code}'] if head else ['--fail', '--max-filesize', '4096']
+    return subprocess.run(
+        ['curl', '-q', '--silent', *mode, '--noproxy', '', '--socks5-hostname', f'127.0.0.1:{port}',
+         '--connect-timeout', str(limit - 2), '--max-time', str(limit), url],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=limit + 1, text=True)
+
+def check_candidate_port(port):
+    telegram = probe_https(port, TELEGRAM_URL, head=True, limit=8)
+    if telegram.returncode or not re.fullmatch(r'[23]\d\d', telegram.stdout):
+        return {'success': False}
+    trace = probe_https(port, 'https://www.cloudflare.com/cdn-cgi/trace', limit=8)
+    match = re.search(r'(?m)^loc=([A-Z]{2})$', trace.stdout)
+    if trace.returncode or not match or match[1] in ('RU', 'XX', 'ZZ', 'EU'):
+        return {'success': False}
+    return {'success': True, 'country': match[1]}
+
+def verify_candidate(config):
+    tag = next((item.get('tag') for item in config.get('inbounds', [])
+                if item.get('protocol') == 'socks'), None)
+    probe = {key: config[key] for key in ('outbounds', 'dns', 'routing', 'policy')
+             if key in config}
+    probe['log'] = {'loglevel': 'none', 'access': 'none'}
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    probe['inbounds'] = [{'listen': '127.0.0.1', 'port': port, 'protocol': 'socks',
+                          'tag': tag or 'socks-in', 'settings': {'auth': 'noauth', 'udp': False}}]
+    with tempfile.TemporaryFile() as input_file:
+        input_file.write(json.dumps(probe).encode())
+        input_file.seek(0)
+        with subprocess.Popen(['/usr/local/bin/xray', 'run', '-c', 'stdin:'],
+                              stdin=input_file, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as process:
+            try:
+                deadline = time.monotonic() + 2
+                while process.poll() is None and time.monotonic() < deadline:
+                    try:
+                        with socket.create_connection(('127.0.0.1', port), timeout=0.2):
+                            break
+                    except OSError:
+                        time.sleep(0.03)
+                else:
+                    return {'success': False}
+                result = check_candidate_port(port)
+                return result if process.poll() is None else {'success': False}
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=1)
+
 def check_active_vpn():
     port = read_config_socks_port()
     if not port or not (1 <= port <= 65535):
         return {'success': False, 'unreachable': True, 'error': 'Нет порта SOCKS'}
-    for url in ('https://www.google.com/generate_204', 'https://telegram.org/', 'https://openai.com/'):
+    for url in (TELEGRAM_URL, 'https://www.google.com/generate_204', 'https://openai.com/'):
         try:
-            result = subprocess.run(
-                ['curl', '-q', '--silent', '--head', '--output', os.devnull, '--write-out', '%{http_code}',
-                 '--noproxy', '', '--socks5-hostname', f'127.0.0.1:{port}',
-                 '--connect-timeout', '3', '--max-time', '5', url],
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=6, text=True)
+            result = probe_https(port, url, head=True)
         except OSError:
             return {'success': False, 'error': 'Не удалось запустить curl'}
         except subprocess.TimeoutExpired:
@@ -473,7 +521,7 @@ def check_active_vpn():
             return {'success': True, 'port': port}
     return {'success': False, 'unreachable': True}
 
-def check_availability(raw_value, obfuscation):
+def check_availability(raw_value, obfuscation, verify=False):
     try:
         raw_value = raw_value.strip()
         if raw_value.startswith('{'):
@@ -488,6 +536,9 @@ def check_availability(raw_value, obfuscation):
     except (AttributeError, KeyError, StopIteration, TypeError, ValueError):
         return {'success': False, 'error': 'Некорректный конфиг'}
 
+    if verify:
+        return verify_candidate(config)
+
     tag = outbound.get('tag')
     if not tag:
         tag = 'vlinx-probe-' + uuid.uuid4().hex
@@ -497,7 +548,7 @@ def check_availability(raw_value, obfuscation):
     test_config['log'] = {'loglevel': 'info', 'access': 'none'}
     test_config['observatory'] = {
         'subjectSelector': [tag],
-        'probeUrl': 'https://www.google.com/generate_204',
+        'probeUrl': TELEGRAM_URL,
         'probeInterval': '1h',
         'enableConcurrency': True
     }
@@ -789,9 +840,14 @@ def main():
         if message.get('healthCheck') is True:
             send_message(check_active_vpn())
             return
+        if message.get('verifyExit') is True:
+            port = read_config_socks_port()
+            send_message(check_candidate_port(port) if port else {'success': False})
+            return
         if 'availability' in message:
             send_message(check_availability(message.get('vlessKey', ''),
-                                            message.get('obfuscation', False)))
+                                            message.get('obfuscation', False),
+                                            message.get('verifyCandidate') is True))
             return
         log('Request fields: ' + ', '.join(message))
 
