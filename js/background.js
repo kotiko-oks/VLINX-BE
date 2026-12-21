@@ -1,3 +1,5 @@
+importScripts('ip.js');
+
 const NATIVE_HOST = 'com.example.vless_vpn';
 const MAX_SERVER_CHECKS = 50;
 const serverCheckQueue = [];
@@ -286,7 +288,7 @@ function normalizeDomainPattern(pattern) {
   }).join('.');
 }
 
-function generatePACScript(domainMap, proxyPort = 1080, inverted = false) {
+function generatePACScript(domainMap, proxyPort = 1080, inverted = false, excludeIPs = false) {
   const patterns = Object.entries(domainMap || {})
     .flatMap(([mainDomain, relatedDomains]) => [mainDomain, ...relatedDomains])
     .map(normalizeDomainPattern);
@@ -294,7 +296,9 @@ function generatePACScript(domainMap, proxyPort = 1080, inverted = false) {
     '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
   const proxy = `SOCKS5 127.0.0.1:${proxyPort}`;
   return `
+    ${excludeIPs ? isIPHost.toString() : ''}
     function FindProxyForURL(url, host) {
+      ${excludeIPs ? 'if (isIPHost(host)) return "DIRECT";' : ''}
       const patterns = ${encodedPatterns};
       for (const pattern of patterns) {
         if (shExpMatch(host, pattern)) {
@@ -308,12 +312,12 @@ function generatePACScript(domainMap, proxyPort = 1080, inverted = false) {
 
 function applyProxySettings(proxyPort = 1080) {
   console.log('[VLINX] applyProxySettings called with port =', proxyPort);
-  chrome.storage.local.get(['domainMap', 'globalProxy', 'invertedProxy', 'excludedDomainMap'], (data) => {
+  chrome.storage.local.get(['domainMap', 'globalProxy', 'invertedProxy', 'excludedDomainMap', 'excludeIPs'], (data) => {
     const inverted = !!(data.globalProxy || data.invertedProxy);
     const domainMap = (inverted ? data.excludedDomainMap : data.domainMap) || {};
     const proxySettings = {
       mode: 'pac_script',
-      pacScript: { data: generatePACScript(domainMap, proxyPort, inverted) }
+      pacScript: { data: generatePACScript(domainMap, proxyPort, inverted, data.excludeIPs) }
     };
     chrome.proxy.settings.set({ value: proxySettings, scope: 'regular' }, () => {
       const error = chrome.runtime.lastError;
@@ -342,8 +346,9 @@ function trackRequests() {
       const relatedDomain = relatedUrl.hostname;
 
       if (mainDomain !== relatedDomain) {
-        chrome.storage.local.get(['domainMap', 'noAutoRelated', 'invertedProxy', 'globalProxy'], (data) => {
+        chrome.storage.local.get(['domainMap', 'noAutoRelated', 'invertedProxy', 'globalProxy', 'excludeIPs'], (data) => {
           if (data.globalProxy || data.invertedProxy) return;
+          if (data.excludeIPs && (isIPHost(mainDomain) || isIPHost(relatedDomain))) return;
           const domainMap = data.domainMap || {};
           const noAutoRelated = data.noAutoRelated || {};
           let updated = false;
@@ -948,7 +953,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (settingsChanged || sourcesChanged || changes.active || changes.vlessKey) revision++;
   if (settingsChanged) syncWatch().catch(console.error);
   if (settingsChanged || sourcesChanged) invalidateScan().catch(console.error);
-  if (changes.domainMap || changes.globalProxy || changes.invertedProxy || changes.excludedDomainMap) {
+  if (changes.domainMap || changes.globalProxy || changes.invertedProxy || changes.excludedDomainMap || changes.excludeIPs) {
     chrome.storage.local.get(['isConnected', 'proxyPort'], (data) => {
       if (data.isConnected) {
         const proxyPort = data.proxyPort || 1080;

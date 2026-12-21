@@ -106,6 +106,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const globalProxyCheckbox = document.getElementById('globalProxy');
   const obfuscationCheckbox = document.getElementById('obfuscation');
 
+  const excludeIPs = document.getElementById('excludeIPs');
+  chrome.storage.local.get('excludeIPs', data => {
+    excludeIPs.checked = !!data.excludeIPs;
+  });
+  excludeIPs.addEventListener('change', () => {
+    chrome.storage.local.set({ excludeIPs: excludeIPs.checked });
+  });
+
   const reconnect = document.getElementById('autoReconnect');
   chrome.storage.local.get('autoReconnect', data => {
     reconnect.checked = !!data.autoReconnect;
@@ -121,7 +129,7 @@ document.addEventListener('DOMContentLoaded', () => {
       flagsKey = inverted ? 'excludedNoAutoRelated' : 'noAutoRelated';
       document.getElementById('domainHeading').textContent = inverted ? 'Исключение из VPN' : 'Паттерн VPN';
       document.getElementById('routingHint').textContent = inverted
-        ? 'Все сайты через VPN. Только домены из этого списка открываются напрямую. Связанные домены автоматически не добавляются.'
+        ? 'Домены из списка открываются напрямую, остальные через VPN. Связанные домены автоматически не добавляются.'
         : 'Только домены из списка открываются через VPN. Остальные сайты открываются напрямую.';
       addDomainButton.textContent = inverted ? 'Добавить исключение' : 'Добавить домен VPN';
       loadDomains();
@@ -169,7 +177,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   chrome.storage.local.get('extensionUpdateStatus', data => renderUpdate(data.extensionUpdateStatus));
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.extensionUpdateStatus) renderUpdate(changes.extensionUpdateStatus.newValue);
+    if (area !== 'local') return;
+    if (changes.excludeIPs) excludeIPs.checked = !!changes.excludeIPs.newValue;
+    if (changes.extensionUpdateStatus) renderUpdate(changes.extensionUpdateStatus.newValue);
   });
 
   updateButton.addEventListener('click', async () => {

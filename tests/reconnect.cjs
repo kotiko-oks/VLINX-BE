@@ -69,9 +69,122 @@ function setup(overrides = {}, replies = []) {
     }
   };
   const context = vm.createContext({ chrome, URL, console, clearTimeout, setTimeout: () => 1, setInterval() {} });
+  context.importScripts = path => vm.runInContext(fs.readFileSync('js/' + path, 'utf8'), context);
   vm.runInContext(source, context);
   return { context, local, calls, data, alarms, chrome };
 }
+
+function captureRoute({chrome, context}) {
+  let route;
+  chrome.proxy.settings.set = ({value}, done) => {
+    assert.equal(value.mode, 'pac_script');
+    assert.doesNotMatch(value.pacScript.data, /[^\x00-\x7f]/);
+    route = vm.runInNewContext(value.pacScript.data + '\nFindProxyForURL', {
+      shExpMatch: context.shExpMatch
+    });
+    done();
+  };
+  return host => route?.('https://' + host + '/', host);
+}
+
+test('IP bypass takes precedence in both modes and follows port changes', async () => {
+  for (const flags of [{globalProxy:true}, {invertedProxy:true}, {globalProxy:false}]) {
+    const env = setup({
+      ...flags, domainMap: {'*':[]}, excludedDomainMap: {'*.рф':[]}
+    });
+    const {context, local, calls, data} = env;
+    const route = captureRoute(env);
+    context.applyProxySettings(10808);
+    assert.equal(route('192.168.3.32'), 'SOCKS5 127.0.0.1:10808');
+    await local.set({excludeIPs:true});
+    for (const host of ['192.168.3.32', '203.0.113.1', '8.8.8.8', '2001:db8::1', '[::1]', '[::ffff:192.0.2.1]']) {
+      assert.equal(route(host), 'DIRECT');
+    }
+    await context.savePort(1080);
+    assert.equal(route('192.168.3.32'), 'DIRECT');
+    for (const host of ['192.168.3.32.example.org', '1.2.3', '999.1.1.1', 'api.example.org']) {
+      assert.equal(route(host), 'SOCKS5 127.0.0.1:1080');
+    }
+    assert.equal(route('test.xn--p1ai'), flags.globalProxy || flags.invertedProxy ? 'DIRECT' : 'SOCKS5 127.0.0.1:1080');
+    await local.set({excludeIPs:false});
+    assert.equal(route('192.168.3.32'), 'SOCKS5 127.0.0.1:1080');
+    assert.deepEqual(data.domainMap, {'*':[]});
+    assert.deepEqual(data.excludedDomainMap, {'*.рф':[]});
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('excluded addresses do not alter automatic domain lists', () => {
+  const {chrome, data} = setup({excludeIPs:true, domainMap:{'example.org':[], '192.168.3.32':[]}});
+  const request = (main, host) => chrome.webRequest.onBeforeRequest.emit({
+    initiator:'https://' + main, url:'https://' + host
+  });
+  request('example.org', '[2001:db8::2]');
+  request('192.168.3.32', 'cdn.example.org');
+  request('example.org', 'cdn.example.org');
+  assert.deepEqual(data.domainMap, {'example.org':['cdn.example.org'], '192.168.3.32':[]});
+});
+
+test('IP setting persists while disconnected and applies at startup', async () => {
+  const env = setup({isConnected:false,globalProxy:true});
+  const {chrome, calls, local, context} = env;
+  chrome.runtime.getManifest = () => ({version:'3.4.0'});
+  const route = captureRoute(env);
+  function openSettings() {
+    const controls = {};
+    const document = {
+      addEventListener(_, init) { init(); },
+      getElementById(id) {
+        return controls[id] ||= {addEventListener(key, callback) { this[key] = callback; }};
+      }
+    };
+    vm.runInNewContext(fs.readFileSync('js/domains.js','utf8'), {document, chrome, clearTimeout});
+    return controls.excludeIPs;
+  }
+  assert.match(fs.readFileSync('html/domains.html','utf8'), /type="checkbox" id="excludeIPs"/);
+  const control = openSettings();
+  assert.equal(control.checked, false);
+  control.checked = true;
+  control.change();
+  await flush();
+  assert.equal(openSettings().checked, true);
+  assert.equal(route('192.168.3.32'), undefined);
+  assert.deepEqual(calls, []);
+  await local.set({isConnected:true});
+  context.startupConnect();
+  assert.equal(route('192.168.3.32'), 'DIRECT');
+  assert.equal(route('example.org'), 'SOCKS5 127.0.0.1:10808');
+});
+
+test('popup reports direct IP access and preserves matching rules', async () => {
+  const {chrome, local} = setup({
+    excludeIPs:true, subscriptions:[], manualKeys:[], active:null, domainMap:{'*':[]}
+  });
+  chrome.tabs = {async query() { return [{url:'https://192.168.3.32:443/'}]; }};
+  chrome.runtime.sendNativeMessage = (_, msg, cb) => cb({running:true});
+  const elements = {};
+  let ready;
+  const document = {
+    addEventListener(_, init) { ready = init(); },
+    getElementById(id) {
+      return elements[id] ||= {
+        value:'', addEventListener() {},
+        classList:{add(){this.hidden = true;}, toggle(_, value){this.hidden = value;}}
+      };
+    }
+  };
+  const page = vm.createContext({document, chrome, URL});
+  const html = fs.readFileSync('html/popup.html', 'utf8');
+  for (const [,file] of html.matchAll(/<script src="\.\.\/(js\/\w+\.js)"/g)) {
+    vm.runInContext(fs.readFileSync(file, 'utf8'), page);
+  }
+  await ready;
+  assert.match(elements.status.textContent, /напрямую/);
+  assert.equal(elements.removeDomain.classList.hidden, true);
+  await local.set({excludeIPs:false});
+  assert.match(elements.status.textContent, /через VPN/);
+  assert.equal(elements.removeDomain.classList.hidden, false);
+});
 
 test('disabled, disconnected and managed elsewhere', async () => {
   for (const options of [{autoReconnect: false}, {autoReconnect: undefined}, {isConnected: false}, {useLocalProxy: true}]) {

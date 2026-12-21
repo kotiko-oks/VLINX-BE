@@ -35,9 +35,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   currentDomainElement.placeholder = currentDomain ? '' : 'Нет доступного домена';
 
   const data = await chrome.storage.local.get([
-    'vlessKey', 'domainMap', 'isConnected', 'startupError', 'invertedProxy', 'excludedDomainMap', 'globalProxy',
+    'vlessKey', 'domainMap', 'isConnected', 'startupError', 'invertedProxy', 'excludedDomainMap', 'globalProxy', 'excludeIPs',
     'subscriptions', 'manualKeys', 'active', 'useLocalProxy', 'pingCache', 'availabilityCache'
   ]);
+  let excludeIPs = !!data.excludeIPs;
   const inverted = !!(data.globalProxy || data.invertedProxy);
   const mapKey = inverted ? 'excludedDomainMap' : 'domainMap';
   const flagsKey = inverted ? 'excludedNoAutoRelated' : 'noAutoRelated';
@@ -96,6 +97,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    if (changes.excludeIPs) {
+      excludeIPs = !!changes.excludeIPs.newValue;
+      updateDomainStatus();
+    }
     if (changes.active) {
       active = changes.active.newValue || null;
       if (isConnected && !useLocalProxy && active && !changes.subscriptions) {
@@ -239,6 +244,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function updateDomainStatus() {
+    if (excludeIPs && isIPHost(currentDomain)) {
+      addDomainButton.classList.add('hidden');
+      removeDomainButton.classList.add('hidden');
+      updateStatus(isConnected ? `${currentDomain}: напрямую (IP исключены)` : 'Прокси отключен');
+      return;
+    }
     const listed = Object.keys(domainMap).some(matchesCurrentDomain);
     addDomainButton.classList.toggle('hidden', listed || !currentDomain);
     removeDomainButton.classList.toggle('hidden', !listed || !currentDomain);
@@ -318,6 +329,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           isConnected = true;
           chrome.storage.local.set({ isConnected: true });
           updateUI(true);
+          updateDomainStatus();
         }
       } else {
         updateStatus('Ошибка соединения');

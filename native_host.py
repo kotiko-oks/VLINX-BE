@@ -723,7 +723,7 @@ def install_extension_archive(archive_bytes, install_dir, state_path, etag=None)
     version = manifest.get('version', '')
     if manifest.get('name') != 'VLINX' or manifest.get('manifest_version') != 3 or not re.fullmatch(r'\d+(?:\.\d+){0,3}', version):
         raise ValueError('В архиве отсутствует корректный манифест VLINX')
-    required = ('native_host.py', 'js/background.js', 'js/domains.js', 'js/popup.js',
+    required = ('native_host.py', 'js/background.js', 'js/ip.js', 'js/domains.js', 'js/popup.js',
                 'js/options.js', 'html/domains.html', 'html/popup.html', 'html/options.html', 'css/styles.css')
     if any(not files.get(name) for name in required):
         raise ValueError('В архиве не хватает файлов расширения')

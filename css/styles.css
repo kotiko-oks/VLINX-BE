@@ -179,7 +179,7 @@ button, a{
   cursor: pointer;
 }
 
-#routingHint, #reconnectHint {
+#routingHint, #excludeIPsHint, #reconnectHint {
   margin: 6px 0 16px;
   font-size: 13px;
   line-height: 1.4;
