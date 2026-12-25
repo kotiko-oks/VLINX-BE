@@ -1,28 +1,40 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 <head>
   <meta charset="UTF-8">
   <title>VLINX</title>
   <link rel="stylesheet" href="../css/styles.css">
 </head>
 <body>
-  <h1 class="align-center">VLINX</h1>
+  <header class="masthead">
+    <h1>VLINX</h1>
+    <button id="reset" type="button" class="quiet reset" title="Отключить VPN и сбросить выбор сервера и проверки">Сбросить</button>
+  </header>
 
-  <nav class="page-nav">
-    <a href="popup.html" class="nav-item active">Главная</a>
+  <nav class="page-nav" aria-label="Разделы">
+    <a href="popup.html" class="nav-item active" aria-current="page">Главная</a>
     <a href="options.html" class="nav-item">Ключи и подписки</a>
     <a href="domains.html" class="nav-item">Домены и настройки</a>
   </nav>
 
-  <h2 class="help-heading">Текущий домен <button type="button" data-help="domainHint" data-title="Текущий домен"></button></h2>
-  <p hidden id="domainHint">Нажмите плюс, чтобы добавить домен в текущий список VPN или исключений. Корзина удалит все совпадающие правила, включая маски, которые могут действовать и для других сайтов.</p>
-  <div id="domainSection" class="margin0-0-16 flex">
-      <input id="currentDomain" disabled></input>
-      <div id="addDomain" class="btn-add transition hidden btn-"></div>
-      <div id="removeDomain" class="btn-recycl transition hidden btn-"></div>
-  </div>
+  <section class="connection" aria-label="Подключение">
+    <div>
+      <h2 id="connectionState">VPN отключён</h2>
+      <p id="status" role="status"></p>
+    </div>
+    <button id="connect" class="power hidden" title="Подключить VPN" aria-label="Подключить VPN"></button>
+    <button id="disconnect" class="power hidden" title="Отключить VPN" aria-label="Отключить VPN"></button>
+  </section>
 
-  <div class="settings">
+  <section class="card">
+    <h2 class="help-heading">Текущий домен <button type="button" data-help="domainHint" data-title="Текущий домен"></button></h2>
+    <p hidden id="domainHint">Нажмите плюс, чтобы добавить домен в текущий список VPN или исключений. Корзина удалит все совпадающие правила, включая маски, которые могут действовать и для других сайтов.</p>
+    <div id="domainSection" class="field-row">
+      <input id="currentDomain" aria-label="Текущий домен" disabled>
+      <button id="addDomain" class="btn-add hidden btn-"></button>
+      <button id="removeDomain" class="btn-recycl hidden btn-"></button>
+    </div>
+
     <div class="setting">
       <label for="useLocalProxy">Использовать локальный прокси</label>
       <button type="button" data-help="localHint" data-title="Локальный прокси"></button>
@@ -31,43 +43,39 @@
 
 Запуск, смена сервера и перезапуск останутся в основном браузере.</p>
     </div>
-  </div>
+  </section>
 
-  <div id="sourceSection" class="margin0-0-16">
-    <h3>Источник:</h3>
-    <div style="display:flex;gap:6px;align-items:center;width:100%;min-width:0">
-      <select id="sourceSelect" style="flex:1;min-width:0;padding:8px;border:1px solid #d1d5db;border-radius:6px;font-family:inherit"></select>
-      <button id="refreshSource" type="button" class="hidden" style="padding:6px 8px;font-size:0.8rem;background:#6b7280" title="Обновить подписку">Обновить</button>
-      <div id="copySource" class="btn-copy btn-" title="Копировать URL подписки или ключ"></div>
+  <section class="card selectors">
+    <div id="sourceSection">
+      <div class="help-heading">
+        <h2><label for="sourceSelect">Источник</label></h2>
+        <button id="refreshSource" type="button" class="quiet refresh hidden" title="Обновить подписку">Обновить</button>
+      </div>
+      <div class="field-row">
+        <select id="sourceSelect"></select>
+        <button id="copySource" class="btn-copy btn-" title="Копировать URL подписки или ключ"></button>
+      </div>
+      <div id="sourceRefreshStatus" class="sub-info" role="status"></div>
     </div>
-    <div id="sourceRefreshStatus" class="sub-info" role="status"></div>
-  </div>
 
-  <div id="serverSelectContainer" class="margin0-0-16 hidden">
-    <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:6px">
-      <h3 style="margin:0">Сервер</h3>
-      <button type="button" data-help="checksHint" data-title="Проверка серверов"></button>
-      <p hidden id="checksHint">Ping измеряет время подключения к серверу. «Доступность» проверяет, открывается ли Telegram через VPN.
+    <div id="serverSelectContainer" class="hidden">
+      <div class="help-heading">
+        <h2><label for="serverSelect">Сервер</label></h2>
+        <button type="button" data-help="checksHint" data-title="Проверка серверов"></button>
+        <p hidden id="checksHint">Ping измеряет время подключения к серверу. «Доступность» проверяет, открывается ли Telegram через VPN.
 
 Результаты появятся рядом с именами серверов. Значение с пометкой VPN относится к проверке через туннель. Окно можно закрыть, проверка продолжится.</p>
-      <button id="pingBtn" class="hidden" style="margin-left:auto;padding:4px 10px;font-size:0.8rem;background:#6b7280">Ping</button>
-      <button id="availabilityBtn" style="margin-left:auto;padding:4px 10px;font-size:0.8rem;background:#6b7280" title="Проверить доступность серверов через Xray">Доступность</button>
+        <button id="pingBtn" class="quiet hidden">Ping</button>
+        <button id="availabilityBtn" class="quiet" title="Проверить доступность серверов через Xray">Доступность</button>
+      </div>
+      <div class="field-row">
+        <select id="serverSelect"></select>
+        <button id="copyServer" class="btn-copy btn-" title="Копировать ключ сервера"></button>
+      </div>
+      <p id="subscriptionInfo" class="sub-info"></p>
+      <div id="checkProgress" class="sub-info" role="status"></div>
     </div>
-    <div style="display:flex;gap:6px;align-items:center">
-      <select id="serverSelect" style="flex:1;min-width:0"></select>
-      <div id="copyServer" class="btn-copy btn-" title="Копировать ключ сервера"></div>
-    </div>
-    <p id="subscriptionInfo" class="sub-info"></p>
-    <div id="checkProgress" class="sub-info" role="status"></div>
-  </div>
-
-  <div class="flex">
-    <button id="connect" class="transition hidden">Connect</button>
-    <button id="disconnect" class="transition hidden">Disconnect</button>
-    <button id="reset" class="transition" title="Сбросить подключение">Reset</button>
-  </div>
-  
-  <p id="status">Прокси отключен</p>
+  </section>
 
   <script src="../js/ip.js"></script>
   <script src="../js/help.js"></script>

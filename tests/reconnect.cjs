@@ -204,20 +204,33 @@ test('help sheet shows the current description each time it opens', () => {
   assert.equal(dialog.open, false);
 });
 
-test('popup reports direct IP access and preserves matching rules', async () => {
-  const {chrome, local} = setup({
-    excludeIPs:true, subscriptions:[], manualKeys:[], active:null, domainMap:{'*':[]}
-  });
+async function openPopup(chrome) {
   chrome.tabs = {async query() { return [{url:'https://192.168.3.32:443/'}]; }};
   chrome.runtime.sendNativeMessage = (_, msg, cb) => cb({running:true});
   const elements = {};
   let ready;
   const document = {
     ...helpDocument(),
+    createElement(tag) {
+      if (tag === 'optgroup') return {appendChild() {}};
+      if (tag === 'span') return {};
+      if (tag !== 'option') return helpDocument().createElement(tag);
+      return {
+        replaceChildren(...nodes) { this.childNodes = nodes; },
+        append(...nodes) { this.childNodes.push(...nodes); },
+        cloneNode() { return {childNodes:structuredClone(this.childNodes)}; }
+      };
+    },
     addEventListener(_, init) { ready = init(); },
     getElementById(id) {
       return elements[id] ||= {
         value:'', addEventListener() {},
+        set innerHTML(_) { this.options = []; this.current = []; },
+        appendChild(node) { this.options.push(node); },
+        querySelector(selector) {
+          assert.equal(selector, 'selectedcontent');
+          return {replaceChildren:(...nodes) => { this.current = nodes; }};
+        },
         classList:{add(){this.hidden = true;}, toggle(_, value){this.hidden = value;}}
       };
     }
@@ -228,6 +241,33 @@ test('popup reports direct IP access and preserves matching rules', async () => 
     vm.runInContext(fs.readFileSync(file, 'utf8'), page);
   }
   await ready;
+  return elements;
+}
+
+test('selected server label is visible at startup and follows cached check results', async () => {
+  const {chrome, local, calls} = setup({
+    subscriptions:[{id:'s', name:'Demo', updatedAt:12, servers:[{name:'One'}, {name:'Two'}]}],
+    active:{type:'sub',subId:'s',serverIdx:1}
+  });
+  const {serverSelect, connectionState} = await openPopup(chrome);
+  assert.equal(connectionState.textContent, 'VPN подключён');
+  assert.equal(serverSelect.current[0].textContent, 'Two');
+  assert.equal(serverSelect.current.at(-1).textContent, 'VPN 31 мс');
+  await local.set({availabilityCache:{s:{version:12,results:{1:'ошибка'}}}});
+  assert.equal(serverSelect.current.at(-1).textContent, 'VPN ошибка');
+  assert.match(serverSelect.current.at(-1).className, /failed/);
+  await local.set({availabilityCache:{s:{version:11,results:{1:99}}}});
+  assert.equal(serverSelect.current.length, 1);
+  assert.equal(serverSelect.current[0].textContent, 'Two');
+  assert.deepEqual(calls, []);
+});
+
+test('popup reports direct IP access and preserves matching rules', async () => {
+  const {chrome, local} = setup({
+    excludeIPs:true, subscriptions:[], manualKeys:[], active:null, domainMap:{'*':[]}
+  });
+  const elements = await openPopup(chrome);
+  assert.equal(elements.sourceSelect.disabled, true);
   assert.match(elements.status.textContent, /напрямую/);
   assert.equal(elements.removeDomain.classList.hidden, true);
   await local.set({excludeIPs:false});

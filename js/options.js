@@ -26,16 +26,19 @@ document.addEventListener('DOMContentLoaded', () => {
         const nameTd = document.createElement('td');
         nameTd.className = 'domain-btn button';
         nameTd.textContent = sub.name || sub.url;
+        nameTd.title = sub.name || '';
 
         const nameButtons = document.createElement('div');
         nameButtons.className = 'buttons-window';
 
         const infoTd = document.createElement('td');
         infoTd.className = 'nowrap';
-        infoTd.textContent = `${sub.servers ? sub.servers.length : 0} серверов` +
-          (sub.updatedAt ? ` • ${new Date(sub.updatedAt).toLocaleString()}` : '');
+        const count = sub.servers?.length || 0;
+        const unit = {one: 'сервер', few: 'сервера', many: 'серверов'};
+        infoTd.textContent = count + ' ' + unit[new Intl.PluralRules('ru').select(count)];
+        if (sub.updatedAt) infoTd.title = 'Обновлено ' + new Date(sub.updatedAt).toLocaleString('ru-RU');
 
-        const refreshBtn = document.createElement('div');
+        const refreshBtn = document.createElement('button');
         refreshBtn.className = 'btn-refresh btn-';
         refreshBtn.title = 'Обновить';
         refreshBtn.addEventListener('click', () => {
@@ -50,7 +53,7 @@ document.addEventListener('DOMContentLoaded', () => {
           });
         });
 
-        const removeBtn = document.createElement('div');
+        const removeBtn = document.createElement('button');
         removeBtn.className = 'btn-recycl btn-';
         removeBtn.title = 'Удалить';
         removeBtn.addEventListener('click', () => {
@@ -115,16 +118,17 @@ document.addEventListener('DOMContentLoaded', () => {
         const nameTd = document.createElement('td');
         nameTd.className = 'domain-btn button';
         nameTd.textContent = mk.name || mk.key.slice(0, 30) + '…';
+        nameTd.title = mk.name || '';
 
         const nameButtons = document.createElement('div');
         nameButtons.className = 'buttons-window';
 
-        const copyBtn = document.createElement('div');
+        const copyBtn = document.createElement('button');
         copyBtn.className = 'btn-copy btn-';
         copyBtn.title = 'Копировать';
         copyBtn.addEventListener('click', () => navigator.clipboard.writeText(mk.key));
 
-        const removeBtn = document.createElement('div');
+        const removeBtn = document.createElement('button');
         removeBtn.className = 'btn-recycl btn-';
         removeBtn.title = 'Удалить';
         removeBtn.addEventListener('click', () => {

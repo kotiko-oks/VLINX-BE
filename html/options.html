@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 
 <head>
   <meta charset="UTF-8">
@@ -8,47 +8,45 @@
 </head>
 
 <body>
-  <h1 class="align-center">Ключи и подписки</h1>
+  <header class="masthead">
+    <h1>VLINX</h1>
+  </header>
 
-  <nav class="page-nav">
+  <nav class="page-nav" aria-label="Разделы">
     <a href="popup.html" class="nav-item">Главная</a>
-    <a href="options.html" class="nav-item active">Ключи и подписки</a>
+    <a href="options.html" class="nav-item active" aria-current="page">Ключи и подписки</a>
     <a href="domains.html" class="nav-item">Домены и настройки</a>
   </nav>
 
-  <h2 class="help-heading">Подписки <button type="button" data-help="subscriptionHint" data-title="Подписки"></button></h2>
-  <p hidden id="subscriptionHint">Вставьте ссылку на подписку от провайдера и при желании задайте название. После загрузки выберите подписку и сервер на главной странице.
+  <section class="card">
+    <h2 class="help-heading">Подписки <button type="button" data-help="subscriptionHint" data-title="Подписки"></button></h2>
+    <p hidden id="subscriptionHint">Вставьте ссылку на подписку от провайдера и при желании задайте название. После загрузки выберите подписку и сервер на главной странице.
 
-Чтобы обновить или удалить подписку, наведите указатель на её название.</p>
-  <table class="flex margin0-0-16 fixed-table">
-    <thead><tr class="flex"><th>Название</th><th>Серверы</th></tr></thead>
-    <tbody id="subList"></tbody>
-  </table>
-  <div class="flex margin0-0-16" style="gap:4px;flex-wrap:nowrap">
-    <input id="newSubUrl" placeholder="https://.../sub/..." style="flex:3"/>
-    <input id="newSubName" placeholder="Название (опц.)" style="flex:2"/>
-  </div>
-  <div class="flex margin0-0-16">
-    <button id="addSub" class="transition">Добавить подписку</button>
-  </div>
+Чтобы обновить или удалить подписку, нажмите значок справа от её названия.</p>
+    <table class="fixed-table">
+      <thead><tr><th>Название</th><th>Серверы</th></tr></thead>
+      <tbody id="subList"></tbody>
+    </table>
+    <div class="field-row">
+      <input id="newSubUrl" aria-label="Ссылка на подписку" placeholder="Ссылка на подписку">
+      <input id="newSubName" aria-label="Название подписки (необязательно)" placeholder="Название">
+    </div>
+    <button id="addSub" class="primary add">Добавить подписку</button>
+  </section>
 
-  <h2 class="help-heading">Мои ключи <button type="button" data-help="manualHint" data-title="Мои ключи"></button></h2>
-  <p hidden id="manualHint">Вставьте ссылку vless:// или конфигурацию Xray в формате JSON. Название можно оставить пустым.
+  <section class="card">
+    <h2 class="help-heading">Мои ключи <button type="button" data-help="manualHint" data-title="Мои ключи"></button></h2>
+    <p hidden id="manualHint">Вставьте ссылку vless:// или конфигурацию Xray в формате JSON. Название можно оставить пустым.
 
 Чтобы подключиться, выберите сохранённый ключ в списке источников на главной странице.</p>
-  <table class="flex margin0-0-16 fixed-table">
-    <thead><tr class="flex"><th>Название</th><th>Ключ</th></tr></thead>
-    <tbody id="manualList"></tbody>
-  </table>
-  <div class="flex margin0-0-16" style="gap:4px;flex-wrap:nowrap">
-    <input id="newManualName" placeholder="Название (опц.)" style="flex:2"/>
-  </div>
-  <div class="margin0-0-16">
-    <textarea id="newManualKey" placeholder="vless://... или JSON конфиг" rows="4" style="width:100%"></textarea>
-  </div>
-  <div class="flex margin0-0-16">
-    <button id="addManual" class="transition">Добавить ключ</button>
-  </div>
+    <table class="fixed-table">
+      <thead><tr><th>Название</th><th>Ключ</th></tr></thead>
+      <tbody id="manualList"></tbody>
+    </table>
+    <input id="newManualName" aria-label="Название ключа" placeholder="Название (необязательно)">
+    <textarea id="newManualKey" aria-label="Ключ или конфигурация" placeholder="vless://... или конфигурация JSON" rows="3"></textarea>
+    <button id="addManual" class="primary add">Добавить ключ</button>
+  </section>
 
   <script src="../js/help.js"></script>
   <script src="../js/options.js"></script>

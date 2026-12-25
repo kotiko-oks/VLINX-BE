@@ -369,12 +369,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   function updateUI(connected) {
+    document.getElementById('connectionState').textContent = connected ? 'VPN подключён' : 'VPN отключён';
     connectButton.classList.toggle('hidden', connected);
     disconnectButton.classList.toggle('hidden', !connected);
   }
 
   function updateStatus(message) {
-    statusElement.textContent = message;
+    statusElement.textContent = ['Прокси отключен', 'Disconnected'].includes(message) ? '' : message;
   }
 
   async function getActiveKey() {
@@ -396,9 +397,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     return new Date(ts * 1000).toLocaleDateString();
   }
 
-  function renderSources(subs, manuals, active) {
-    sourceSelect.innerHTML = '';
+  function resetSelect(select) {
+    select.innerHTML = '<button type="button"><selectedcontent></selectedcontent></button>';
+  }
 
+  function renderSources(subs, manuals, active) {
+    resetSelect(sourceSelect);
+    sourceSelect.disabled = !subs.length && !manuals.length;
+    copySourceBtn.disabled = sourceSelect.disabled;
     const addOpt = (value, label, group) => {
       const opt = document.createElement('option');
       opt.value = value;
@@ -420,8 +426,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       sourceSelect.appendChild(grp);
     }
 
+    sourceRefreshStatus.textContent = sourceSelect.disabled
+      ? 'Добавьте подписку или ключ в разделе «Ключи и подписки».' : '';
+
     // Восстанавливаем активный выбор
-    if (active) {
+    if (active && !sourceSelect.disabled) {
       if (active.type === 'sub') sourceSelect.value = `sub:${active.subId}`;
       else sourceSelect.value = `manual:${active.keyId}`;
     }
@@ -431,22 +440,32 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function updateServerLabels() {
     const labels = [
-      [pingCache[displayedSourceId], '', 'timeout'],
+      [pingCache[displayedSourceId], '', 'таймаут'],
       [availabilityCache[displayedSourceId], 'VPN ', 'недоступен']
     ];
     displayedServers.forEach((server, index) => {
-      const name = server.name || server.host || `Server ${index + 1}`;
-      const measurements = [];
+      const name = server.name || server.host || `Сервер ${index + 1}`;
+      const option = serverSelect.options[index];
+      const label = document.createElement('span');
+      label.className = 'server-name';
+      label.textContent = name;
+      option.replaceChildren(label);
       for (const [entry, prefix, failure] of labels) {
         const results = entry?.results ?
           (entry.version === displayedVersion ? entry.results : {}) : entry || {};
         if (!Object.hasOwn(results, index)) continue;
         const result = results[index];
-        const text = typeof result === 'number' ? `${result} ms` : result ?? failure;
-        measurements.push(`[${prefix}${text}]`);
+        const text = typeof result === 'number' ? `${result} мс` : result ?? failure;
+        const badge = document.createElement('span');
+        badge.className = 'measurement' + (typeof result !== 'number' ? ' failed' : '');
+        badge.textContent = prefix + text;
+        option.append(' ', badge);
       }
-      serverSelect.options[index].textContent = measurements.length ?
-        name + ' - ' + measurements.join('  ') : name;
+      option.title = option.textContent;
+      if (option.selected) {
+        const current = serverSelect.querySelector('selectedcontent');
+        current?.replaceChildren(...option.cloneNode(true).childNodes);
+      }
     });
   }
 
@@ -460,7 +479,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     displayedServers = sub?.servers || (manual ? [manual] : []);
     serverSelectContainer.classList.toggle('hidden', !displayedServers.length);
     pingBtn.classList.toggle('hidden', !displayedServers.length);
-    serverSelect.innerHTML = '';
+    resetSelect(serverSelect);
     displayedServers.forEach((server, index) => {
       const option = document.createElement('option');
       option.value = index;
@@ -478,9 +497,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const used = (u.upload || 0) + (u.download || 0);
     const parts = [];
     if (u.total) parts.push(`Трафик: ${formatBytes(used)} / ${formatBytes(u.total)}`);
-    if (u.expire) parts.push(`До: ${formatExpire(u.expire)}`);
-    if (sub?.updatedAt) parts.push(`Обновлено: ${new Date(sub.updatedAt).toLocaleString()}`);
-    subscriptionInfo.textContent = parts.join(' • ');
+    if (u.expire) parts.push(`до ${formatExpire(u.expire)}`);
+    const updated = sub?.updatedAt ? new Date(sub.updatedAt).toLocaleString('ru-RU', {
+      dateStyle: 'short', timeStyle: 'short'
+    }) : '';
+    subscriptionInfo.textContent = [parts.join(' · '), updated && 'Обновлено ' + updated].filter(Boolean).join('\n');
   }
 
   async function checkProxyStatus() {

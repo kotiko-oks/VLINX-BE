@@ -17,7 +17,8 @@ document.addEventListener('DOMContentLoaded', () => {
         tr.className = 'line';
 
         const pattern = document.createElement('td');
-        pattern.textContent = mainDomain
+        pattern.textContent = mainDomain;
+        pattern.title = mainDomain;
         pattern.className = 'domain-btn button';
 
         const patternButtons = document.createElement('div');
@@ -25,7 +26,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const isNoAuto = !!noAutoRelated[mainDomain];
 
-        const removeButton = document.createElement('div');
+        const removeButton = document.createElement('button');
         removeButton.className = 'btn-recycl btn-';
         removeButton.title = 'Удалить'
         removeButton.addEventListener('click', () => {
@@ -38,16 +39,14 @@ document.addEventListener('DOMContentLoaded', () => {
           });
         });
 
-        const copyButton = document.createElement('div');
+        const copyButton = document.createElement('button');
         copyButton.className = 'btn-copy btn-';
         copyButton.title = 'Копировать'
-        copyButton.addEventListener('click', (e) => {
+        copyButton.addEventListener('click', () => {
           navigator.clipboard.writeText(mainDomain);
-          e.target.remove();
-          removeButton.style.width = "100%";
         });
 
-        const excludeButton = document.createElement('div');
+        const excludeButton = document.createElement('button');
         excludeButton.className = (isNoAuto ? 'btn-join' : 'btn-exclude') + ' btn-'
         excludeButton.title = isNoAuto 
           ? 'Исключать связанные домены по ссылкам (активно)' 
