@@ -16,28 +16,40 @@
     <a href="domains.html" class="nav-item active">Домены и настройки</a>
   </nav>
 
-  <label class="flex global_proxy">
-    <span>VPN для всего браузера, кроме исключений</span>
-    <input type="checkbox" id="globalProxy" aria-describedby="routingHint">
-  </label>
-  <p id="routingHint"></p>
+  <div class="settings">
+    <div class="setting">
+      <label for="globalProxy">VPN для всего браузера, кроме исключений</label>
+      <button type="button" data-help="routingHint" data-title="Режим VPN"></button>
+      <input type="checkbox" id="globalProxy" aria-describedby="routingHint">
+      <p hidden id="routingHint"></p>
+    </div>
+    <div class="setting">
+      <label for="excludeIPs">Исключать IP-адреса из VPN</label>
+      <button type="button" data-help="excludeIPsHint" data-title="Исключение IP-адресов"></button>
+      <input type="checkbox" id="excludeIPs" aria-describedby="excludeIPsHint">
+      <p hidden id="excludeIPsHint">Запросы к адресам IPv4 и IPv6 пойдут напрямую, даже если адрес публичный или подходит под маску VPN.
 
-  <label class="flex global_proxy">
-    <span>Исключать IP-адреса из VPN</span>
-    <input type="checkbox" id="excludeIPs" aria-describedby="excludeIPsHint">
-  </label>
-  <p id="excludeIPsHint">Все запросы по IPv4 и IPv6 идут напрямую, включая публичные адреса. Работает в обоих режимах. Для доменных имён действуют правила списка.</p>
+Это работает в обоих режимах. Для доменных имён по-прежнему действуют правила списка.</p>
+    </div>
+    <div class="setting">
+      <label for="obfuscation">Включить обфускацию</label>
+      <button type="button" data-help="obfuscationHint" data-title="Обфускация"></button>
+      <input type="checkbox" id="obfuscation" aria-describedby="obfuscationHint">
+      <p hidden id="obfuscationHint">При следующем подключении Xray разделит начало TLS-соединения на части. Это может помочь, если сеть блокирует VPN.
 
-  <label class="margin0-0-16 flex global_proxy">
-    <span>Включить обфускацию (мультиплексирование + фрагментирование)</span>
-    <input type="checkbox" id="obfuscation">
-  </label>
+Для совместимых конфигураций Xray также объединит несколько потоков в одно соединение. Для XTLS Vision объединение отключено.</p>
+    </div>
+    <div class="setting">
+      <label for="autoReconnect">Переподключаться автоматически</label>
+      <button type="button" data-help="reconnectHint" data-title="Автопереподключение"></button>
+      <input type="checkbox" id="autoReconnect" aria-describedby="reconnectHint">
+      <p hidden id="reconnectHint">Каждую минуту VLINX проверяет связь через VPN. Сначала открывает Telegram, при необходимости Google и OpenAI. При сбое перезапускает VPN с тем же ключом.
 
-  <label class="flex global_proxy">
-    <span>Переподключаться автоматически</span>
-    <input type="checkbox" id="autoReconnect" aria-describedby="reconnectHint">
-  </label>
-  <p id="reconnectHint">Каждую минуту проверять VPN, начиная с Telegram. При сбое перезапустить VPN. Замену искать только в текущей подписке, исключая Россию. Проверять все серверы раз в сутки.</p>
+Если это не помогло, VLINX ищет сервер только в текущей подписке и исключает российские выходы. Ручной ключ не меняется.
+
+Все серверы проверяются раз в сутки.</p>
+    </div>
+  </div>
 
   <table class="flex margin0-0-16 fixed-table">
     <thead>
@@ -61,6 +73,7 @@
     <p id="extensionUpdateStatus" role="status" aria-live="polite"></p>
   </section>
 
+  <script src="../js/help.js"></script>
   <script src="../js/domains.js"></script>
 </body>
 

@@ -156,6 +156,54 @@ test('IP setting persists while disconnected and applies at startup', async () =
   assert.equal(route('example.org'), 'SOCKS5 127.0.0.1:10808');
 });
 
+function helpDocument(buttons = []) {
+  function createElement() {
+    return {
+      children: [],
+      append(...nodes) { this.children.push(...nodes); },
+      setAttribute(name, value) { this[name] = value; },
+      addEventListener(name, fn) { this[name] = fn; },
+      showModal() { this.open = true; },
+      close() { this.open = false; }
+    };
+  }
+  return {
+    createElement, body: createElement(),
+    querySelectorAll(selector) {
+      assert.equal(selector, 'button[data-help]');
+      return buttons;
+    }
+  };
+}
+
+test('help sheet shows the current description each time it opens', () => {
+  const buttons = [];
+  const document = helpDocument(buttons);
+  const trigger = document.createElement('button');
+  trigger.dataset = {help:'routingHint', title:'Режим VPN'};
+  buttons.push(trigger);
+  const hint = {textContent:'Весь браузер'};
+  document.getElementById = id => id === 'routingHint' && hint;
+  vm.runInNewContext(fs.readFileSync('js/help.js', 'utf8'), {document});
+  const [dialog] = document.body.children;
+  const [header, description] = dialog.children;
+  const [title, close] = header.children;
+  trigger.click();
+  assert.equal(dialog.open, true);
+  assert.equal(title.textContent, 'Режим VPN');
+  assert.equal(description.textContent, hint.textContent);
+  close.click();
+  assert.equal(dialog.open, false);
+  hint.textContent = 'Только домены из списка';
+  trigger.click();
+  assert.equal(description.textContent, hint.textContent);
+  dialog.getBoundingClientRect = () => ({top:300, left:0, right:336});
+  dialog.click({target:dialog, clientX:20, clientY:350});
+  assert.equal(dialog.open, true);
+  dialog.click({target:dialog, clientX:20, clientY:250});
+  assert.equal(dialog.open, false);
+});
+
 test('popup reports direct IP access and preserves matching rules', async () => {
   const {chrome, local} = setup({
     excludeIPs:true, subscriptions:[], manualKeys:[], active:null, domainMap:{'*':[]}
@@ -165,6 +213,7 @@ test('popup reports direct IP access and preserves matching rules', async () => 
   const elements = {};
   let ready;
   const document = {
+    ...helpDocument(),
     addEventListener(_, init) { ready = init(); },
     getElementById(id) {
       return elements[id] ||= {

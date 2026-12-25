@@ -16,7 +16,10 @@
     <a href="domains.html" class="nav-item">Домены и настройки</a>
   </nav>
 
-  <h2>Подписки</h2>
+  <h2 class="help-heading">Подписки <button type="button" data-help="subscriptionHint" data-title="Подписки"></button></h2>
+  <p hidden id="subscriptionHint">Вставьте ссылку на подписку от провайдера и при желании задайте название. После загрузки выберите подписку и сервер на главной странице.
+
+Чтобы обновить или удалить подписку, наведите указатель на её название.</p>
   <table class="flex margin0-0-16 fixed-table">
     <thead><tr class="flex"><th>Название</th><th>Серверы</th></tr></thead>
     <tbody id="subList"></tbody>
@@ -29,7 +32,10 @@
     <button id="addSub" class="transition">Добавить подписку</button>
   </div>
 
-  <h2>Мои ключи</h2>
+  <h2 class="help-heading">Мои ключи <button type="button" data-help="manualHint" data-title="Мои ключи"></button></h2>
+  <p hidden id="manualHint">Вставьте ссылку vless:// или конфигурацию Xray в формате JSON. Название можно оставить пустым.
+
+Чтобы подключиться, выберите сохранённый ключ в списке источников на главной странице.</p>
   <table class="flex margin0-0-16 fixed-table">
     <thead><tr class="flex"><th>Название</th><th>Ключ</th></tr></thead>
     <tbody id="manualList"></tbody>
@@ -44,6 +50,7 @@
     <button id="addManual" class="transition">Добавить ключ</button>
   </div>
 
+  <script src="../js/help.js"></script>
   <script src="../js/options.js"></script>
 </body>
 

@@ -155,22 +155,35 @@ button, a{
   overflow-y: auto;
 }
 
-.global_proxy {
-  flex-wrap: nowrap;
+.settings {
+  margin-bottom: 18px;
+  padding: 0 12px;
+  border: 1px solid #dfe4ec;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px 18px;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  color: #1f2937;
+}
+
+.setting + .setting {
+  border-top: 1px solid #e8ecf1;
+}
+
+.setting label {
+  padding: 12px 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
   cursor: pointer;
 }
 
-.global_proxy span {
-  flex: 1;
-  min-width: 0;
-  font-size: 15px;
-  line-height: 1.35;
-}
-
-.global_proxy input[type="checkbox"] {
-  flex: none;
+.setting input[type="checkbox"] {
   width: 18px;
   height: 18px;
   margin: 0;
@@ -179,11 +192,123 @@ button, a{
   cursor: pointer;
 }
 
-#routingHint, #excludeIPsHint, #reconnectHint {
-  margin: 6px 0 16px;
-  font-size: 13px;
-  line-height: 1.4;
-  color: #4b5563;
+.help-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+button[data-help], .help-sheet button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: #285abd;
+  background: transparent;
+}
+
+button[data-help]::before {
+  content: '?';
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #e7efff;
+  font: 700 13px/1 Arial, sans-serif;
+}
+
+button[data-help]:hover::before, .help-sheet button:hover {
+  background: #d3e2ff;
+}
+
+button[data-help]:focus-visible, .help-sheet button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+html:has(.help-sheet[open]) {
+  overflow: hidden;
+}
+
+.help-sheet {
+  position: fixed;
+  inset: auto auto 0 0;
+  margin: 0;
+  width: min(100%, 336px);
+  max-width: 100%;
+  max-height: 88vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: 18px 18px 0 0;
+  padding: 18px 18px 22px;
+  background: #fff;
+  color: #18243a;
+  box-shadow: 0 -6px 32px rgb(15 23 42 / 14%);
+}
+
+.help-sheet::backdrop {
+  background: rgb(15 23 42 / 38%);
+}
+
+.help-sheet header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.help-sheet h2 {
+  margin: 2px 0 0;
+  font-size: 17px;
+  line-height: 1.3;
+}
+
+.help-sheet button {
+  background: #eef3fb;
+  color: #364966;
+  font: 22px/1 Arial, sans-serif;
+}
+
+.help-sheet p {
+  margin: 10px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .help-sheet {
+    transform: translateY(105%);
+    transition: transform 180ms ease, display 180ms allow-discrete, overlay 180ms allow-discrete;
+  }
+
+  .help-sheet[open] {
+    transform: translateY(0);
+  }
+
+  .help-sheet::backdrop {
+    opacity: 0;
+    transition: opacity 180ms ease, display 180ms allow-discrete, overlay 180ms allow-discrete;
+  }
+
+  .help-sheet[open]::backdrop {
+    opacity: 1;
+  }
+
+  @starting-style {
+    .help-sheet[open] {
+      transform: translateY(105%);
+    }
+
+    .help-sheet[open]::backdrop {
+      opacity: 0;
+    }
+  }
 }
 
 .btn-recycl {

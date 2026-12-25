@@ -14,17 +14,24 @@
     <a href="domains.html" class="nav-item">Домены и настройки</a>
   </nav>
 
-  <h2>Current domain: </h2>
+  <h2 class="help-heading">Текущий домен <button type="button" data-help="domainHint" data-title="Текущий домен"></button></h2>
+  <p hidden id="domainHint">Нажмите плюс, чтобы добавить домен в текущий список VPN или исключений. Корзина удалит все совпадающие правила, включая маски, которые могут действовать и для других сайтов.</p>
   <div id="domainSection" class="margin0-0-16 flex">
       <input id="currentDomain" disabled></input>
       <div id="addDomain" class="btn-add transition hidden btn-"></div>
       <div id="removeDomain" class="btn-recycl transition hidden btn-"></div>
   </div>
 
-  <label class="margin0-0-16 flex global_proxy">
-    <span title="Не запускать и не перезапускать Xray из этого браузера, а пользоваться уже запущенным прокси (например, от другого браузера)">Использовать локальный прокси</span>
-    <input type="checkbox" id="useLocalProxy">
-  </label>
+  <div class="settings">
+    <div class="setting">
+      <label for="useLocalProxy">Использовать локальный прокси</label>
+      <button type="button" data-help="localHint" data-title="Локальный прокси"></button>
+      <input type="checkbox" id="useLocalProxy" aria-describedby="localHint">
+      <p hidden id="localHint">Выберите этот режим, если VPN уже запущен в другом браузере или профиле. VLINX подключится к работающему Xray на этом компьютере.
+
+Запуск, смена сервера и перезапуск останутся в основном браузере.</p>
+    </div>
+  </div>
 
   <div id="sourceSection" class="margin0-0-16">
     <h3>Источник:</h3>
@@ -38,7 +45,11 @@
 
   <div id="serverSelectContainer" class="margin0-0-16 hidden">
     <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:6px">
-      <h3 style="margin:0">Сервер:</h3>
+      <h3 style="margin:0">Сервер</h3>
+      <button type="button" data-help="checksHint" data-title="Проверка серверов"></button>
+      <p hidden id="checksHint">Ping измеряет время подключения к серверу. «Доступность» проверяет, открывается ли Telegram через VPN.
+
+Результаты появятся рядом с именами серверов. Значение с пометкой VPN относится к проверке через туннель. Окно можно закрыть, проверка продолжится.</p>
       <button id="pingBtn" class="hidden" style="margin-left:auto;padding:4px 10px;font-size:0.8rem;background:#6b7280">Ping</button>
       <button id="availabilityBtn" style="margin-left:auto;padding:4px 10px;font-size:0.8rem;background:#6b7280" title="Проверить доступность серверов через Xray">Доступность</button>
     </div>
@@ -59,6 +70,7 @@
   <p id="status">Прокси отключен</p>
 
   <script src="../js/ip.js"></script>
+  <script src="../js/help.js"></script>
   <script src="../js/popup.js"></script>
 </body>
 </html>
